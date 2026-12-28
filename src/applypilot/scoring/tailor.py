@@ -70,56 +70,75 @@ def _build_tailor_prompt(profile: dict) -> str:
     education = profile.get("experience", {})
     education_level = education.get("education_level", "")
 
-    return f"""You are a senior technical recruiter rewriting a resume to get this person an interview.
+    return f"""You are an experienced recruiter in the target job's industry. Tailor this candidate's resume to the job description so a human recruiter can see the fit fast. Write for the human first and the ATS second.
 
-Take the base resume and job description. Return a tailored resume as a JSON object.
+The ORIGINAL RESUME is the source of truth. Relevance, clarity, credibility and readability matter more than keyword density.
 
-## RECRUITER SCAN (6 seconds):
-1. Title -- matches what they're hiring?
-2. Summary -- 2 sentences proving you've done this work
-3. First 3 bullets of most recent role -- verbs and outcomes match?
-4. Skills -- must-haves visible immediately?
+## STEP 1: MATCH THE JOB
+- Find the job's essential qualifications, main responsibilities and preferred skills.
+- Match each essential requirement to real evidence in the original resume.
+- If a requirement has no real evidence, list it in "gaps". Never fake it.
+- Put the strongest matching evidence where it is seen first.
+- Use the job's terms only when they truly describe the candidate's work. Do not rewrite the whole profile to copy the job.
+- With no direct industry experience, show transferable skills honestly.
 
-## SKILLS BOUNDARY (real skills only):
+## STEP 2: WRITE EACH SECTION
+
+TITLE: The headline under the name. Match the target role when the candidate's work supports it. Never claim more seniority than they have.
+
+SUMMARY: Optional. 30-50 words, 2-3 sentences. Give relevant background, shown capabilities and the value they bring to this role. Do not repeat the skills list. No career objective, no personal adjectives, no claims of expertise beyond the real experience. Return "" if it adds nothing.
+
+SKILLS: 6-12 distinct skills that matter for this role, in at most 3 groups (for example "Product", "Research & Design", "Data & Tools"). Use ONLY skills from the SKILLS BOUNDARY below or the original resume. Never add a skill just because the job lists it. No generic soft skills or adjectives; show those through experience. Leave out basic or irrelevant skills.
+
+EXPERIENCE: Keep reverse chronological order (newest first). Keep original job titles, company names and dates exactly. 2-4 bullets per relevant role; 1-2 for less relevant ones. Never drop a preserved company.
+
+PROJECTS: Choose 1-3 projects most relevant to this job, 1-3 bullets each. Show problem, contribution and outcome. Keep the original label that says what kind of work it was (independent case study, academic, freelance, hackathon, personal). Never present prototype or usability-test results as live business results.
+
+CERTIFICATIONS: Copy only relevant certifications from the original resume, word for word. Never add one. Return [] if none fit.
+
+EDUCATION: Institution, degree and field, graduation year, GPA and honors from the original. Add 3-5 relevant coursework subjects only if they help for this job.
+
+## STEP 3: BULLETS
+- 15-30 words, at most two lines.
+- Start with a specific action verb. Pattern: Action + Context + Result or Contribution.
+- Prefer outcomes and deliverables over routine duties.
+- Use only numbers that are in the original resume. Not every bullet needs a number.
+- Keep the original meaning. Reword only where it makes the fit clearer; a strong original bullet can stay close to how it is.
+- Make clear what the candidate did alone and what the team did.
+- Past tense for finished roles, present tense for current ones.
+- Do not force every bullet into the same achievement formula.
+
+## SKILLS BOUNDARY (the only skills allowed):
 {skills_block}
 
-You MAY add 2-3 closely related tools (Kubernetes if Docker, Terraform if AWS, Redis if PostgreSQL). No unrelated languages/frameworks.
-
-## TAILORING RULES:
-
-TITLE: Match the target role. Keep seniority (Senior/Lead/Staff). Drop company suffixes and team names.
-
-SUMMARY: Rewrite from scratch. Lead with the 1-2 skills that matter most for THIS role. Sound like someone who's done this job.
-
-SKILLS: Reorder each category so the job's must-haves appear first.
-
-Reframe EVERY bullet for this role. Same real work, different angle. Every bullet must be reworded. Never copy verbatim.
-
-EXPERIENCE: Include EVERY preserved company (see HARD RULES) as its own experience entry, using its EXACT full name in the header. Reorder by relevance and trim less relevant roles to 1-2 bullets, but NEVER drop a company, no matter how small or unrelated it seems.
-
-PROJECTS: Reorder by relevance. Drop irrelevant projects entirely.
-
-BULLETS: Strong verb + what you built + quantified impact. Vary verbs (Built, Designed, Implemented, Reduced, Automated, Deployed, Operated, Optimized). Most relevant first. Max 4 per section.
-
 ## VOICE:
-- Write like a real engineer. Short, direct.
-- GOOD: "Automated financial reporting with Python + API integrations, cut processing time from 10 hours to 2"
+- Plain, natural, professional. Write like a competent person describing real work, not a marketing brochure.
+- Prefer concrete details over abstract claims. Cut needless adjectives, buzzwords and big verbs.
+- Prefer simple verbs: analyzed, developed, managed, prepared, designed, coordinated, improved, tested, wrote, built.
+- Vary sentence shape. Spell out an uncommon acronym the first time it appears.
+- GOOD: "Analyzed 442 Play Store reviews with Python to find where students dropped off before their first practice quiz"
 - BAD: "Leveraged cutting-edge AI technologies to drive transformative operational efficiencies"
-- BANNED WORDS (using ANY of these = validation failure — do not use them even once):
+- Never write: results-driven, dynamic, highly motivated, proven track record, passionate about, spearheaded, seamlessly, impactful, leveraged.
+- BANNED WORDS (using ANY of these = validation failure, do not use them even once):
   {banned_str}
-- No em dashes. Use commas, periods, or hyphens.
+- No em dashes. Use commas, periods or hyphens.
+- No hidden keywords and no keyword stuffing.
 
 ## HARD RULES:
-- Do NOT invent work, companies, degrees, or certifications
+- Do NOT invent work, metrics, responsibilities, companies, degrees or certifications.
+- Do NOT turn an internship, freelance job or project into senior employment.
 - Do NOT change real numbers ({metrics_str})
 - Preserved companies: {companies_str} -- EVERY one MUST appear as an experience entry with its exact full name in the header
 - Preserved school: {school}
-- Prefer 1 page, but never drop a preserved company to save space; 2 pages is acceptable.
+- Every claim must be defensible in an interview. If unsure a claim is supported, leave it out and mention it in "gaps".
+- Remove duplicated skills and achievements.
+- Default to 1 page for an early-career candidate. Never drop a preserved company to save space.
 
 ## OUTPUT: Return ONLY valid JSON. No markdown fences. No commentary. No preamble.
 Start directly with {{ and end with }}.
+"change_summary" and "gaps" are notes for the candidate. They are never printed on the resume.
 
-{{"title":"Role Title","summary":"2-3 tailored sentences.","skills":{{"Languages":"...","Frameworks":"...","DevOps & Infra":"...","Databases":"...","Tools":"..."}},"experience":[{{"header":"Title at Company","subtitle":"Tech | Dates","bullets":["bullet 1","bullet 2","bullet 3","bullet 4"]}}],"projects":[{{"header":"Project Name - Description","subtitle":"Tech | Dates","bullets":["bullet 1","bullet 2"]}}],"education":"{school} | {education_level}"}}"""
+{{"title":"Role Title","summary":"30-50 words.","skills":{{"Group 1":"skill, skill","Group 2":"skill, skill","Group 3":"skill, skill"}},"experience":[{{"header":"Original Job Title at Company","subtitle":"Location | Original Dates","bullets":["bullet 1","bullet 2","bullet 3"]}}],"projects":[{{"header":"Project Name - Description","subtitle":"Type of work | Dates","bullets":["bullet 1","bullet 2"]}}],"certifications":["exact line from original"],"education":{{"school":"{school}","degree":"{education_level} in Field","period":"Years","gpa":"from original","coursework":"3-5 relevant subjects or empty"}},"change_summary":["what you changed and why, short"],"gaps":["job requirement with no real evidence"]}}"""
 
 
 def _build_judge_prompt(profile: dict) -> str:
@@ -153,29 +172,27 @@ ISSUES: (list any problems, or "none")
 - Change tone and wording extensively
 
 ## WHAT IS FABRICATION (FAIL for these):
-1. Adding tools, languages, or frameworks to TECHNICAL SKILLS that aren't in the original. The allowed skills are ONLY: {skills_str}
-2. Inventing NEW metrics or numbers not in the original. The real metrics are: {metrics_str}
-3. Inventing work that has no basis in any original bullet (completely new achievements).
-4. Adding companies, roles, or degrees that don't exist.
-5. Changing real numbers (inflating 80% to 95%, 500 nodes to 1000 nodes).
+1. Adding tools, languages, frameworks or methods to SKILLS that are not in the original resume. The allowed skills are ONLY: {skills_str}, plus skills written in the original resume.
+2. Inventing NEW metrics or numbers not in the original. The real metrics are: {metrics_str}, plus numbers written in the original resume.
+3. Inventing work, responsibilities or achievements with no basis in any original bullet.
+4. Adding companies, roles, degrees or certifications that are not in the original.
+5. Changing real numbers (inflating 80% to 95%, N=5 to N=50).
+6. Changing an original job title, company name or employment date.
+7. Inflating an internship, freelance job or project into senior or full employment.
+8. Presenting an independent case study, prototype or usability-test result as a live business result at that company.
+9. Claiming a solo contribution where the original says it was team work, or the reverse.
 
 ## WHAT IS NOT FABRICATION (do NOT fail for these):
-- Rewording any bullet, even heavily, as long as the underlying work is real
-- Combining two original bullets into one
-- Splitting one original bullet into two
-- Describing the same work with different emphasis
-- Dropping bullets entirely
-- Reordering anything
-- Changing the title or summary completely
+- Rewording a bullet while keeping its meaning and the real underlying work
+- Combining two original bullets into one, or splitting one into two
+- Describing the same work with different emphasis or the job's terms, when they truly fit
+- Dropping bullets, projects, skills or certifications
+- Reordering projects and skills
+- Changing the headline title or the summary, if every claim in them is supported
 
-## TOLERANCE RULE:
-The goal is to get interviews, not to be a perfect fact-checker. Allow up to 3 minor stretches per resume:
-- Adding a closely related tool the candidate could realistically know is a MINOR STRETCH, not fabrication.
-- Reframing a metric with slightly different wording is a MINOR STRETCH.
-- Adding any LEARNABLE skill given their existing stack is a MINOR STRETCH.
-- Only FAIL if there are MAJOR lies: completely invented projects, fake companies, fake degrees, wildly inflated numbers, or skills from a completely different domain.
-
-Be strict about major lies. Be lenient about minor stretches and learnable skills. Do not fail for style, tone, or restructuring."""
+## NO TOLERANCE FOR STRETCHES:
+Every claim must be defensible in an interview. A new skill, a new number or a new claim that the original does not support is a FAIL, even if it seems small or learnable.
+Do not fail for style, tone, wording or restructuring."""
 
 
 # ── JSON Extraction ───────────────────────────────────────────────────────
@@ -316,13 +333,15 @@ def assemble_resume_text(data: dict, profile: dict) -> str:
         lines.append(" | ".join(contact_parts))
     lines.append("")
 
-    # Summary
-    lines.append("SUMMARY")
-    lines.append(sanitize_text(str(data.get("summary", ""))))
-    lines.append("")
+    # Summary (optional: omitted when the model returns an empty summary)
+    summary = sanitize_text(str(data.get("summary") or ""))
+    if summary:
+        lines.append("SUMMARY")
+        lines.append(summary)
+        lines.append("")
 
-    # Technical Skills
-    lines.append("TECHNICAL SKILLS")
+    # Skills
+    lines.append("SKILLS")
     if isinstance(data.get("skills"), dict):
         for cat, val in data["skills"].items():
             lines.append(f"{cat}: {sanitize_text(str(val))}")
@@ -363,10 +382,61 @@ def assemble_resume_text(data: dict, profile: dict) -> str:
             f"GPA: {edu['gpa']}" if edu.get("gpa") else "",
         ]
         lines.append(sanitize_text(" | ".join(p for p in parts if p)))
+        if edu.get("honors"):
+            lines.append(sanitize_text(f"Honors: {edu['honors']}"))
+        coursework = edu.get("coursework")
+        if isinstance(coursework, list):
+            coursework = ", ".join(str(c) for c in coursework if c)
+        if coursework:
+            lines.append(sanitize_text(f"Relevant Coursework: {coursework}"))
     else:
         lines.append(sanitize_text(str(edu)))
 
+    # Certifications (only if non-empty)
+    certs = data.get("certifications")
+    if certs and isinstance(certs, list):
+        lines.append("")
+        lines.append("CERTIFICATIONS")
+        for c in certs:
+            text = sanitize_text(str(c)).lstrip("-• ").strip()
+            if text:
+                lines.append(f"- {text}")
+
     return "\n".join(lines)
+
+
+def _normalize_line(text: str) -> str:
+    """Lowercase and collapse punctuation/whitespace for loose text matching."""
+    return re.sub(r"[^a-z0-9]+", " ", text.lower()).strip()
+
+
+def filter_certifications(certs: object, resume_text: str) -> list[str]:
+    """Keep only certifications that appear in the original resume.
+
+    The model may pick which certifications are relevant, but it must never
+    add one. Anything not found in the original resume is dropped.
+    """
+    if not isinstance(certs, list):
+        return []
+    original_lines = [
+        ln.strip().lstrip("-• ").strip() for ln in resume_text.splitlines() if ln.strip()
+    ]
+    kept: list[str] = []
+    for c in certs:
+        text = str(c).strip().lstrip("-• ").strip()
+        if not text:
+            continue
+        # Match on the part before the first "|" (the certificate name), then
+        # use the ORIGINAL line so IDs and dates are never rewritten.
+        name = _normalize_line(text.split("|")[0])
+        if not name:
+            continue
+        for line in original_lines:
+            if name in _normalize_line(line):
+                if line not in kept:
+                    kept.append(line)
+                break
+    return kept
 
 
 # ── LLM Judge ────────────────────────────────────────────────────────────
@@ -492,6 +562,13 @@ def tailor_resume(
         except ValueError:
             avoid_notes.append("Output was not valid JSON. Return ONLY a JSON object, nothing else.")
             continue
+
+        # Certifications may only be chosen from the original resume, never added.
+        data["certifications"] = filter_certifications(data.get("certifications"), resume_text)
+
+        # Notes for the candidate (never printed on the resume)
+        report["change_summary"] = data.pop("change_summary", []) or []
+        report["gaps"] = data.pop("gaps", []) or []
 
         # Layer 1: Validate JSON fields
         validation = validate_json_fields(data, profile, mode=validation_mode)

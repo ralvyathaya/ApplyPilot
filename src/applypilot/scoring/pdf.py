@@ -14,6 +14,13 @@ log = logging.getLogger(__name__)
 
 # ── Resume Parser ────────────────────────────────────────────────────────
 
+# Standard section headings. The first one found ends the header block
+# (Summary is optional, so the body can start at any of them).
+_SECTION_HEADERS: set[str] = {
+    "SUMMARY", "SKILLS", "TECHNICAL SKILLS", "EXPERIENCE", "PROJECTS",
+    "EDUCATION", "CERTIFICATIONS",
+}
+
 def parse_resume(text: str) -> dict:
     """Parse a structured text resume into sections.
 
@@ -32,7 +39,7 @@ def parse_resume(text: str) -> dict:
     header_lines: list[str] = []
     body_start = 0
     for i, line in enumerate(lines):
-        if line.strip().upper() == "SUMMARY":
+        if line.strip().upper() in _SECTION_HEADERS:
             body_start = i
             break
         if line.strip():
@@ -161,12 +168,25 @@ def build_html(resume: dict) -> str:
 
     # Skills
     skills_html = ""
-    if "TECHNICAL SKILLS" in sections:
-        skills = parse_skills(sections["TECHNICAL SKILLS"])
+    skills_key = "SKILLS" if "SKILLS" in sections else "TECHNICAL SKILLS"
+    if skills_key in sections:
+        skills = parse_skills(sections[skills_key])
         rows = ""
         for cat, val in skills:
             rows += f'<div class="skill-row"><span class="skill-cat">{cat}:</span> {val}</div>\n'
-        skills_html = f'<div class="section"><div class="section-title">Technical Skills</div>{rows}</div>'
+        skills_html = f'<div class="section"><div class="section-title">Skills</div>{rows}</div>'
+
+    # Certifications
+    certs_html = ""
+    if "CERTIFICATIONS" in sections:
+        certs = [
+            ln.strip().lstrip("-\u2022 ").strip()
+            for ln in sections["CERTIFICATIONS"].splitlines()
+            if ln.strip()
+        ]
+        if certs:
+            items = "".join(f"<li>{c}</li>" for c in certs)
+            certs_html = f'<div class="section"><div class="section-title">Certifications</div><ul>{items}</ul></div>'
 
     # Experience
     exp_html = ""
@@ -193,7 +213,9 @@ def build_html(resume: dict) -> str:
     # Education
     edu_html = ""
     if "EDUCATION" in sections:
-        edu_text = sections["EDUCATION"].strip()
+        edu_text = "<br>".join(
+            ln.strip() for ln in sections["EDUCATION"].strip().splitlines() if ln.strip()
+        )
         edu_html = f'<div class="section"><div class="section-title">Education</div><div class="edu">{edu_text}</div></div>'
 
     # Summary
@@ -327,6 +349,7 @@ li {{
 {exp_html}
 {proj_html}
 {edu_html}
+{certs_html}
 </body>
 </html>"""
 
