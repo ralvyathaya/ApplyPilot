@@ -68,7 +68,7 @@ FABRICATION_WATCHLIST: set[str] = {
     "certif", "certified", "pmp", "scrum master", "aws certified",
 }
 
-REQUIRED_SECTIONS: set[str] = {"SUMMARY", "TECHNICAL SKILLS", "EXPERIENCE", "PROJECTS", "EDUCATION"}
+REQUIRED_SECTIONS: set[str] = {"SKILLS", "EXPERIENCE", "EDUCATION"}
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────
@@ -126,15 +126,22 @@ def validate_json_fields(data: dict, profile: dict, mode: str = "normal") -> dic
 
     # Normalize skills if returned as list
     if isinstance(data.get("skills"), list):
-        data["skills"] = {"Technical Skills": ", ".join(str(s) for s in data["skills"])}
+        data["skills"] = {"Skills": ", ".join(str(s) for s in data["skills"])}
 
     # Projects: ensure list type and allow empty list (e.g. when irrelevant projects are dropped)
     if "projects" not in data or data["projects"] is None:
         data["projects"] = []
 
     # Required keys — always checked regardless of mode
+    # Summary is optional (CV rules): an empty string is allowed, a missing key is not.
+    if data.get("summary") is None and "summary" in data:
+        data["summary"] = ""
+
     for key in ("title", "summary", "skills", "experience", "projects", "education"):
-        if key == "projects":
+        if key == "summary":
+            if key not in data:
+                errors.append(f"Missing required field: {key}")
+        elif key == "projects":
             if key not in data or not isinstance(data[key], list):
                 errors.append(f"Missing required field: {key}")
         else:
@@ -144,7 +151,7 @@ def validate_json_fields(data: dict, profile: dict, mode: str = "normal") -> dic
         return {"passed": False, "errors": errors, "warnings": warnings}
 
     # Collect all text for bulk checks
-    all_text_parts: list[str] = [data["summary"]]
+    all_text_parts: list[str] = [str(data["summary"] or "")]
 
     # Skills: check for fabrication (always enforced)
     if isinstance(data["skills"], dict):
@@ -226,11 +233,10 @@ def validate_tailored_resume(text: str, profile: dict, original_text: str = "") 
     resume_facts = profile.get("resume_facts", {})
 
     # 1. Check required sections exist (flexible matching)
+    # Summary and Projects are optional under the CV rules.
     section_variants: dict[str, list[str]] = {
-        "SUMMARY": ["summary", "professional summary", "profile"],
-        "TECHNICAL SKILLS": ["technical skills", "skills", "tech stack", "core skills", "technologies"],
+        "SKILLS": ["skills", "technical skills", "tech stack", "core skills", "technologies"],
         "EXPERIENCE": ["experience", "work experience", "professional experience"],
-        "PROJECTS": ["projects", "personal projects", "key projects", "selected projects"],
         "EDUCATION": ["education", "academic background"],
     }
     for section, variants in section_variants.items():
@@ -265,8 +271,10 @@ def validate_tailored_resume(text: str, profile: dict, original_text: str = "") 
     if phone and phone not in text:
         warnings.append("Phone missing -- will be injected")
 
-    # 7. Scan TECHNICAL SKILLS section for fabricated tools
+    # 7. Scan the SKILLS section for fabricated tools
     skills_start = text_lower.find("technical skills")
+    if skills_start == -1:
+        skills_start = text_lower.find("\nskills\n")
     skills_end = text_lower.find("experience", skills_start) if skills_start != -1 else -1
     if skills_start != -1 and skills_end != -1:
         skills_block = text_lower[skills_start:skills_end]
@@ -274,7 +282,7 @@ def validate_tailored_resume(text: str, profile: dict, original_text: str = "") 
             if len(fake) <= 2:
                 continue
             if fake in skills_block:
-                errors.append(f"FABRICATED SKILL in Technical Skills: '{fake}'")
+                errors.append(f"FABRICATED SKILL in Skills: '{fake}'")
 
     # 8. Scan full document for fabrication watchlist items not in original
     if original_text:
@@ -300,7 +308,7 @@ def validate_tailored_resume(text: str, profile: dict, original_text: str = "") 
         errors.append(f"LLM self-talk: '{found_leaks[0]}'")
 
     # 12. Duplicate section detection
-    for section_name in ["summary", "experience", "education", "projects"]:
+    for section_name in ["summary", "skills", "experience", "education", "projects", "certifications"]:
         count = text_lower.count(f"\n{section_name}\n") + text_lower.count(f"\n{section_name} \n")
         if text_lower.startswith(f"{section_name}\n"):
             count += 1
