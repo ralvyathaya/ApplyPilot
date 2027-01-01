@@ -4,6 +4,7 @@ from applypilot.database import close_connection, init_db
 from applypilot.discovery.jobstreet import (
     build_search_url,
     discover_jobstreet,
+    extract_detail_from_redux,
     extract_jobs,
     normalize_job,
     parse_redux_data,
@@ -32,10 +33,11 @@ def _payload(items):
 
 
 def test_build_search_url_kebab_and_pagination():
-    assert build_search_url("UI/UX Designer") == "https://www.jobstreet.co.id/ui-ux-designer-jobs?page=1"
+    assert build_search_url("UI/UX Designer") == "https://id.jobstreet.com/ui-ux-designer-jobs"
+    assert build_search_url("UI/UX Designer", page=1) == "https://id.jobstreet.com/ui-ux-designer-jobs"
     assert (
         build_search_url("Product Analyst", page=2, location_slug="Jakarta")
-        == "https://www.jobstreet.co.id/product-analyst-jobs/in-Jakarta?page=2"
+        == "https://id.jobstreet.com/product-analyst-jobs/in-Jakarta?page=2"
     )
 
 
@@ -61,17 +63,58 @@ def test_normalize_job_maps_all_fields():
     job = normalize_job(SAMPLE_ITEM)
 
     assert job is not None
-    assert job.url == "https://www.jobstreet.co.id/job/987654321"
+    assert job.url == "https://id.jobstreet.com/job/987654321"
     assert job.title == "Junior UI/UX Designer"
     assert job.company == "Example Studio"
     assert job.salary == "IDR 5,000,000 - 7,000,000"
     assert job.location == "Jakarta (Full time, Remote)"
     assert job.site == "JobStreet"
     assert job.strategy == "jobstreet_browser"
+    assert job.posted_at == "2025-09-10T00:00:00Z"
     assert "Design user flows" in job.description
     assert "Portfolio required" in job.description
     # No full description from search results; enrichment must fetch it.
     assert job.full_description is None
+
+
+def test_extract_detail_from_redux_active_and_expired():
+    active_blob = {
+        "jobdetails": {
+            "result": {
+                "job": {
+                    "id": "987654321",
+                    "status": "Active",
+                    "isExpired": False,
+                    "content": "<p>Build user flows.</p><ul><li>Figma required</li><li>Fresh grads welcome</li></ul>",
+                }
+            }
+        }
+    }
+    active_html = f"<script>window.SEEK_REDUX_DATA = {json.dumps(active_blob)};</script>"
+    active_res = extract_detail_from_redux(active_html)
+    assert active_res is not None
+    assert active_res["is_expired"] is False
+    assert "Build user flows." in (active_res["full_description"] or "")
+    assert "Figma required" in (active_res["full_description"] or "")
+
+    expired_blob = {
+        "jobdetails": {
+            "result": {
+                "job": {
+                    "id": "987654321",
+                    "status": "Expired",
+                    "isExpired": True,
+                    "content": "<p>Old role</p>",
+                }
+            }
+        }
+    }
+    expired_html = f"<script>window.SEEK_REDUX_DATA = {json.dumps(expired_blob)};</script>"
+    expired_res = extract_detail_from_redux(expired_html)
+    assert expired_res is not None
+    assert expired_res["is_expired"] is True
+
+    assert extract_detail_from_redux("<html>no redux</html>") is None
 
 
 def test_normalize_job_handles_real_seek_shapes():
@@ -137,8 +180,8 @@ def test_discover_jobstreet_paginates_and_dedupes(tmp_path):
     )
 
     assert calls == [
-        "https://www.jobstreet.co.id/ui-ux-designer-jobs?page=1",
-        "https://www.jobstreet.co.id/ui-ux-designer-jobs?page=2",
+        "https://id.jobstreet.com/ui-ux-designer-jobs",
+        "https://id.jobstreet.com/ui-ux-designer-jobs?page=2",
     ]
     assert result == {
         "status": "ok",

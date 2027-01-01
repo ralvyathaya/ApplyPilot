@@ -29,11 +29,11 @@ from playwright.sync_api import (
 
 from applypilot import config
 from applypilot.database import init_db, store_discovered_jobs
-from applypilot.discovery._util import adapter_config, kebab_slug, selected_queries
+from applypilot.discovery._util import adapter_config, clean_html_text, kebab_slug, selected_queries
 from applypilot.discovery.models import DiscoveredJob
 
 log = logging.getLogger(__name__)
-BASE_URL = "https://www.jobstreet.co.id"
+BASE_URL = "https://id.jobstreet.com"
 REDUX_MARKER = "window.SEEK_REDUX_DATA"
 PAGE_SIZE = 30
 USER_AGENT = (
@@ -43,11 +43,14 @@ USER_AGENT = (
 
 
 def build_search_url(query: str, page: int = 1, location_slug: str | None = None) -> str:
-    """Build a JobStreet search URL like /ui-ux-designer-jobs/in-Jakarta?page=2."""
+    """Build a canonical JobStreet Indonesia search URL without redundant ?page=1."""
     path = f"/{kebab_slug(query)}-jobs"
     if location_slug:
         path = f"{path}/in-{str(location_slug).strip()}"
-    return f"{BASE_URL}{path}?page={max(1, int(page))}"
+    page_num = max(1, int(page))
+    if page_num <= 1:
+        return f"{BASE_URL}{path}"
+    return f"{BASE_URL}{path}?page={page_num}"
 
 
 def parse_redux_data(html: str) -> dict | None:
@@ -76,6 +79,30 @@ def extract_jobs(payload: dict) -> list[dict]:
     inner = results.get("results") or {}
     jobs = inner.get("jobs")
     return jobs if isinstance(jobs, list) else []
+
+
+def extract_detail_from_redux(html: str) -> dict | None:
+    """Extract job description and expiry state from a JobStreet detail page."""
+    payload = parse_redux_data(html)
+    if not payload:
+        return None
+    jobdetails = payload.get("jobdetails")
+    if not isinstance(jobdetails, dict):
+        return None
+    result = jobdetails.get("result")
+    if not isinstance(result, dict):
+        return None
+    job = result.get("job")
+    if not isinstance(job, dict):
+        return None
+
+    status = str(job.get("status") or "").strip().lower()
+    is_expired = bool(job.get("isExpired")) or status in ("expired", "closed", "withdrawn")
+    full_description = clean_html_text(job.get("content"))
+    return {
+        "full_description": full_description,
+        "is_expired": is_expired,
+    }
 
 
 def _label_of(value) -> str | None:
@@ -186,6 +213,7 @@ def normalize_job(item: dict) -> DiscoveredJob | None:
         location=location,
         site="JobStreet",
         strategy="jobstreet_browser",
+        posted_at=str(item["listingDate"]) if item.get("listingDate") else None,
     )
 
 
