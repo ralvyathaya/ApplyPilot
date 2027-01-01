@@ -1,7 +1,14 @@
+from unittest.mock import patch
+
 import pandas as pd
 
 from applypilot.database import close_connection, init_db
-from applypilot.discovery.jobspy import _clean_str, _location_ok, store_jobspy_results
+from applypilot.discovery.jobspy import (
+    _clean_str,
+    _location_ok,
+    run_discovery,
+    store_jobspy_results,
+)
 
 
 def _row(**overrides):
@@ -79,3 +86,63 @@ def test_location_ok_keeps_unlabeled_remote_and_local_matches():
     # "India" must not match inside "Indonesia".
     assert _location_ok("Bandung, West Java, Indonesia", ACCEPT_LOCS, REJECT_LOCS)
     assert not _location_ok("Surabaya, East Java", ACCEPT_LOCS, REJECT_LOCS)
+
+
+def test_store_jobspy_results_reactivates_expired_job(tmp_path):
+    db_path = tmp_path / "jobs.db"
+    conn = init_db(db_path)
+    df = pd.DataFrame([_row()])
+
+    new1, existing1 = store_jobspy_results(conn, df, "linkedin")
+    assert (new1, existing1) == (1, 0)
+
+    conn.execute(
+        "UPDATE jobs SET apply_status = 'expired', fit_score = 4 WHERE url = ?",
+        ("https://www.linkedin.com/jobs/view/123",),
+    )
+    conn.commit()
+
+    new2, existing2 = store_jobspy_results(conn, df, "linkedin")
+    assert (new2, existing2) == (1, 0)
+
+    row = conn.execute("SELECT apply_status, fit_score FROM jobs WHERE url = ?", ("https://www.linkedin.com/jobs/view/123",)).fetchone()
+    assert row["apply_status"] is None
+    assert row["fit_score"] is None
+    close_connection(db_path)
+
+
+def test_run_discovery_respects_adapter_config_max_tier_and_delay():
+    captured = {}
+
+    def fake_crawl(**kwargs):
+        captured.update(kwargs)
+        return {"new": 0, "existing": 0, "errors": 0, "db_total": 0, "queries": 0}
+
+    cfg = {
+        "sites": ["indeed", "linkedin"],
+        "defaults": {"results_per_site": 50, "hours_old": 72},
+        "discovery": {
+            "adapter_config": {
+                "jobspy": {
+                    "max_tier": 2,
+                    "results_per_site": 25,
+                    "hours_old": 48,
+                    "delay_seconds": 2.5,
+                }
+            }
+        },
+        "queries": [
+            {"query": "UI/UX Designer", "tier": 1},
+            {"query": "Product Analyst", "tier": 2},
+            {"query": "MT Digital", "tier": 3},
+        ],
+        "locations": [{"location": "Jakarta, Indonesia", "remote": False}],
+    }
+
+    with patch("applypilot.discovery.jobspy._full_crawl", side_effect=fake_crawl):
+        run_discovery(cfg)
+
+    assert captured["tiers"] == [1, 2]
+    assert captured["results_per_site"] == 25
+    assert captured["hours_old"] == 48
+    assert captured["delay_seconds"] == 2.5

@@ -16,6 +16,7 @@ from jobspy import scrape_jobs
 
 from applypilot import config
 from applypilot.database import get_connection, init_db, store_jobs
+from applypilot.discovery._util import adapter_config
 
 log = logging.getLogger(__name__)
 
@@ -193,7 +194,26 @@ def store_jobspy_results(conn: sqlite3.Connection, df, source_label: str) -> tup
             )
             new += 1
         except sqlite3.IntegrityError:
-            existing += 1
+            existing_row = conn.execute(
+                "SELECT apply_status FROM jobs WHERE url = ?",
+                (url,),
+            ).fetchone()
+            if existing_row and existing_row[0] == "expired":
+                conn.execute(
+                    "UPDATE jobs SET title = ?, company = ?, salary = ?, description = ?, "
+                    "location = ?, site = ?, strategy = ?, discovered_at = ?, posted_at = ?, "
+                    "full_description = ?, application_url = ?, detail_scraped_at = ?, "
+                    "detail_error = NULL, fit_score = NULL, score_reasoning = NULL, scored_at = NULL, "
+                    "tailored_resume_path = NULL, tailored_at = NULL, tailor_attempts = 0, "
+                    "cover_letter_path = NULL, cover_letter_at = NULL, cover_attempts = 0, "
+                    "applied_at = NULL, apply_status = NULL, apply_error = NULL, apply_attempts = 0 "
+                    "WHERE url = ?",
+                    (title, company, salary, description, location_str, site_label, strategy, now,
+                     posted_at, full_description, apply_url, detail_scraped_at, url),
+                )
+                new += 1
+            else:
+                existing += 1
 
     conn.commit()
     return new, existing
@@ -383,6 +403,7 @@ def _full_crawl(
     hours_old: int = 72,
     proxy: str | None = None,
     max_retries: int = 2,
+    delay_seconds: float = 0.0,
 ) -> dict:
     """Run all search queries from search config across all locations."""
     if sites is None:
@@ -438,6 +459,8 @@ def _full_crawl(
         if completed % 5 == 0 or completed == len(searches):
             log.info("Progress: %d/%d queries done (%d new, %d dupes, %d errors)",
                      completed, len(searches), total_new, total_existing, total_errors)
+        if delay_seconds > 0 and completed < len(searches):
+            time.sleep(delay_seconds)
 
     # Final stats
     conn = get_connection()
@@ -477,11 +500,20 @@ def run_discovery(cfg: dict | None = None) -> dict:
         log.warning("No search configuration found. Run `applypilot init` to create one.")
         return {"new": 0, "existing": 0, "errors": 0, "db_total": 0, "queries": 0}
 
+    settings = adapter_config(cfg, "jobspy")
     proxy = cfg.get("proxy")
-    sites = cfg.get("sites")
-    results_per_site = cfg.get("defaults", {}).get("results_per_site", 100)
-    hours_old = cfg.get("defaults", {}).get("hours_old", 72)
+    sites = settings.get("sites") or cfg.get("sites")
+    results_per_site = int(
+        settings.get("results_per_site", cfg.get("defaults", {}).get("results_per_site", 100))
+    )
+    hours_old = int(
+        settings.get("hours_old", cfg.get("defaults", {}).get("hours_old", 72))
+    )
+    delay_seconds = max(0.0, float(settings.get("delay_seconds", 0.0)))
     tiers = cfg.get("tiers")
+    if tiers is None and "max_tier" in settings and settings["max_tier"] is not None:
+        max_tier = int(settings["max_tier"])
+        tiers = list(range(1, max_tier + 1)) if max_tier >= 1 else []
     locations = cfg.get("location_labels")
 
     return _full_crawl(
@@ -492,4 +524,5 @@ def run_discovery(cfg: dict | None = None) -> dict:
         results_per_site=results_per_site,
         hours_old=hours_old,
         proxy=proxy,
+        delay_seconds=delay_seconds,
     )
