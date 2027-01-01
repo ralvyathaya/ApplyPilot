@@ -441,6 +441,18 @@ def filter_certifications(certs: object, resume_text: str) -> list[str]:
 
 # ── LLM Judge ────────────────────────────────────────────────────────────
 
+def _tailor_reasoning_effort() -> str:
+    """Reasoning effort for tailoring & judge calls (defaults to 'low')."""
+    return os.environ.get("LLM_TAILOR_REASONING_EFFORT", "low").strip() or "low"
+
+
+def _duplicate_system_in_user() -> bool:
+    """Opt-in escape hatch for legacy proxies that ignore system messages."""
+    return os.environ.get("LLM_DUPLICATE_SYSTEM_IN_USER", "").strip().lower() in (
+        "1", "true", "yes",
+    )
+
+
 def judge_tailored_resume(
     original_text: str, tailored_text: str, job_title: str, profile: dict
 ) -> dict:
@@ -456,11 +468,12 @@ def judge_tailored_resume(
         {"passed": bool, "verdict": str, "issues": str, "raw": str}
     """
     judge_prompt = _build_judge_prompt(profile)
+    prefix = f"{judge_prompt}\n\n---\n\n" if _duplicate_system_in_user() else ""
 
     messages = [
         {"role": "system", "content": judge_prompt},
         {"role": "user", "content": (
-            f"{judge_prompt}\n\n---\n\n"
+            f"{prefix}"
             f"JOB TITLE: {job_title}\n\n"
             f"ORIGINAL RESUME:\n{original_text}\n\n---\n\n"
             f"TAILORED RESUME:\n{tailored_text}\n\n"
@@ -469,7 +482,12 @@ def judge_tailored_resume(
     ]
 
     client = get_client()
-    response = client.chat(messages, max_tokens=512, temperature=0.1)
+    response = client.chat(
+        messages,
+        max_tokens=512,
+        temperature=0.1,
+        reasoning_effort=_tailor_reasoning_effort(),
+    )
 
     upper_resp = response.upper()
     passed = "VERDICT: PASS" in upper_resp or ("PASS" in upper_resp and "FAIL" not in upper_resp)
@@ -532,29 +550,37 @@ def tailor_resume(
     for attempt in range(max_retries + 1):
         report["attempts"] = attempt + 1
 
-        # Fresh conversation every attempt
-        prompt = tailor_prompt_base
+        # Fresh conversation every attempt; keep system prompt invariant for prefix caching
+        avoid_block = ""
         if avoid_notes:
-            prompt += "\n\n## AVOID THESE ISSUES (from previous attempt):\n" + "\n".join(
-                f"- {n}" for n in avoid_notes[-5:]
+            avoid_block = (
+                "\n\n## AVOID THESE ISSUES (from previous attempt):\n"
+                + "\n".join(f"- {n}" for n in avoid_notes[-5:])
             )
 
+        prefix = f"{tailor_prompt_base}\n\n---\n\n" if _duplicate_system_in_user() else ""
         messages = [
-            {"role": "system", "content": prompt},
+            {"role": "system", "content": tailor_prompt_base},
             {
                 "role": "user",
                 "content": (
-                    f"{prompt}\n\n---\n\n"
+                    f"{prefix}"
                     f"ORIGINAL RESUME:\n{resume_text}\n\n---\n\n"
                     f"TARGET JOB:\n{job_text}\n\n---\n\n"
                     "Return ONLY a valid JSON object matching the requested schema. "
                     "Start your response directly with '{' and end with '}'. "
                     "Do not include any thought process, commentary, or markdown formatting outside the JSON."
+                    f"{avoid_block}"
                 ),
             },
         ]
 
-        raw = client.chat(messages, max_tokens=4096, temperature=0.4)
+        raw = client.chat(
+            messages,
+            max_tokens=4096,
+            temperature=0.4,
+            reasoning_effort=_tailor_reasoning_effort(),
+        )
 
         # Parse JSON from response
         try:

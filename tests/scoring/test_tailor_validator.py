@@ -224,3 +224,127 @@ def test_prompts_follow_cv_rules():
     assert '"gaps"' in tailor and '"certifications"' in tailor
     assert "TOLERANCE RULE" not in judge
     assert "NO TOLERANCE FOR STRETCHES" in judge
+
+
+def test_tailor_and_judge_deduplicate_system_prompt_and_use_low_reasoning(monkeypatch):
+    from applypilot.scoring import tailor as tailor_mod
+
+    recorded = []
+    valid_json = json.dumps({
+        "title": "Junior Product Designer",
+        "summary": "",
+        "skills": {"Tools": "Figma, Git"},
+        "experience": [{
+            "header": "Designer at Acme Corp",
+            "subtitle": "2025",
+            "bullets": ["Designed wireframes in Figma."],
+        }],
+        "projects": [],
+        "education": "University of Technology | Bachelor Degree",
+    })
+    responses = [valid_json, "VERDICT: PASS\nISSUES: none"]
+
+    class RecordingClient:
+        def chat(self, messages, **kwargs):
+            recorded.append((messages, kwargs))
+            return responses.pop(0)
+
+    monkeypatch.setattr(tailor_mod, "get_client", lambda: RecordingClient())
+    job = {"title": "Product Designer", "company": "Beta", "site": "linkedin", "full_description": "Design UI in Figma."}
+
+    _, report = tailor_mod.tailor_resume(ORIGINAL_RESUME, job, MOCK_PROFILE, validation_mode="normal")
+    assert report["status"] == "approved"
+    assert len(recorded) == 2
+
+    # 1. Tailor call: no duplicate system prompt in user, low reasoning
+    tailor_msgs, tailor_kwargs = recorded[0]
+    assert tailor_msgs[0]["content"] not in tailor_msgs[1]["content"]
+    assert tailor_msgs[1]["content"].startswith("ORIGINAL RESUME:")
+    assert tailor_kwargs.get("reasoning_effort") == "low"
+
+    # 2. Judge call: no duplicate system prompt in user, low reasoning
+    judge_msgs, judge_kwargs = recorded[1]
+    assert judge_msgs[0]["content"] not in judge_msgs[1]["content"]
+    assert judge_kwargs.get("reasoning_effort") == "low"
+
+
+def test_tailor_retry_keeps_system_prompt_stable_for_caching(monkeypatch):
+    from applypilot.scoring import tailor as tailor_mod
+
+    recorded = []
+    valid_json = json.dumps({
+        "title": "Junior Product Designer",
+        "summary": "",
+        "skills": {"Tools": "Figma"},
+        "experience": [{
+            "header": "Designer at Acme Corp",
+            "subtitle": "2025",
+            "bullets": ["Designed wireframes in Figma."],
+        }],
+        "projects": [],
+        "education": "University of Technology | Bachelor Degree",
+    })
+    responses = ["not valid json at all", valid_json]
+
+    class RecordingClient:
+        def chat(self, messages, **kwargs):
+            recorded.append((messages, kwargs))
+            return responses.pop(0)
+
+    monkeypatch.setattr(tailor_mod, "get_client", lambda: RecordingClient())
+    job = {"title": "Product Designer", "company": "Beta", "site": "linkedin", "full_description": "Design UI in Figma."}
+
+    _, report = tailor_mod.tailor_resume(ORIGINAL_RESUME, job, MOCK_PROFILE, validation_mode="lenient")
+    assert report["status"] == "approved"
+    assert len(recorded) == 2
+
+    # System prompt stays byte-identical across retries for prefix cache hits
+    assert recorded[0][0][0]["content"] == recorded[1][0][0]["content"]
+    assert "AVOID THESE ISSUES" in recorded[1][0][1]["content"]
+
+
+def test_cover_letter_deduplicates_system_prompt_and_inherits_env_reasoning(monkeypatch):
+    from applypilot.scoring import cover_letter as cl_mod
+
+    recorded = []
+    valid_letter = (
+        "Dear Hiring Manager,\n\n"
+        "At Acme Corp I built Figma flows for 100+ users.\n\n"
+        "I used Git to ship weekly iterations for Beta.\n\n"
+        "Happy to walk through any of this in more detail.\n\n"
+        "Test Candidate"
+    )
+
+    class RecordingClient:
+        def chat(self, messages, **kwargs):
+            recorded.append((messages, kwargs))
+            return valid_letter
+
+    monkeypatch.setattr(cl_mod, "get_client", lambda: RecordingClient())
+    job = {"title": "Product Designer", "company": "Beta", "site": "linkedin", "full_description": "Design UI in Figma."}
+
+    cl_mod.generate_cover_letter(ORIGINAL_RESUME, job, MOCK_PROFILE, validation_mode="lenient")
+    assert len(recorded) == 1
+    cl_msgs, cl_kwargs = recorded[0]
+    assert cl_msgs[0]["content"] not in cl_msgs[1]["content"]
+    assert cl_msgs[1]["content"].startswith("RESUME:")
+    assert cl_kwargs.get("reasoning_effort") is None
+
+
+def test_duplicate_system_in_user_opt_in_flag(monkeypatch):
+    from applypilot.scoring import tailor as tailor_mod
+
+    recorded = []
+
+    class RecordingClient:
+        def chat(self, messages, **kwargs):
+            recorded.append((messages, kwargs))
+            return "VERDICT: PASS\nISSUES: none"
+
+    monkeypatch.setenv("LLM_DUPLICATE_SYSTEM_IN_USER", "1")
+    monkeypatch.setattr(tailor_mod, "get_client", lambda: RecordingClient())
+
+    tailor_mod.judge_tailored_resume(ORIGINAL_RESUME, ORIGINAL_RESUME, "Designer", MOCK_PROFILE)
+    judge_msgs, _ = recorded[0]
+    assert judge_msgs[0]["content"] in judge_msgs[1]["content"]
+

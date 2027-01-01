@@ -150,21 +150,27 @@ def generate_cover_letter(
     client = get_client()
     cl_prompt_base = _build_cover_letter_prompt(profile)
 
+    duplicate_system = os.environ.get("LLM_DUPLICATE_SYSTEM_IN_USER", "").strip().lower() in (
+        "1", "true", "yes",
+    )
+
     for attempt in range(max_retries + 1):
-        # Fresh conversation every attempt
-        prompt = cl_prompt_base
+        # Fresh conversation every attempt; keep system prompt invariant for prefix caching
+        avoid_block = ""
         if avoid_notes:
-            prompt += "\n\n## AVOID THESE ISSUES:\n" + "\n".join(
+            avoid_block = "\n\n## AVOID THESE ISSUES:\n" + "\n".join(
                 f"- {n}" for n in avoid_notes[-5:]
             )
 
+        prefix = f"{cl_prompt_base}\n\n---\n\n" if duplicate_system else ""
         messages = [
-            {"role": "system", "content": prompt},
+            {"role": "system", "content": cl_prompt_base},
             {"role": "user", "content": (
-                f"{prompt}\n\n---\n\n"
+                f"{prefix}"
                 f"RESUME:\n{resume_text}\n\n---\n\n"
                 f"TARGET JOB:\n{job_text}\n\n"
                 "Write the cover letter:"
+                f"{avoid_block}"
             )},
         ]
 
