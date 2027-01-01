@@ -334,10 +334,23 @@ def score_jobs_batch(resume_text: str, jobs: list[dict]) -> list[dict | None | _
     return results
 
 
+def _resolve_batch_size(batch_size: int | None) -> int:
+    """Resolve scoring batch size at call time so .env values loaded after import apply."""
+    if batch_size is not None:
+        return max(1, int(batch_size))
+    raw = os.environ.get("LLM_SCORE_BATCH_SIZE", "").strip()
+    if raw:
+        try:
+            return max(1, int(raw))
+        except ValueError:
+            pass
+    return max(1, _BATCH_SIZE)
+
+
 def run_scoring(
     limit: int = 0,
     rescore: bool = False,
-    batch_size: int = _BATCH_SIZE,
+    batch_size: int | None = None,
     db_path=None,
 ) -> dict:
     """Score unscored jobs that have full descriptions.
@@ -348,7 +361,7 @@ def run_scoring(
     Args:
         limit: Maximum number of jobs to score in this run.
         rescore: If True, re-score all jobs (not just unscored ones).
-        batch_size: Jobs per LLM call (1 disables batching).
+        batch_size: Jobs per LLM call (None reads LLM_SCORE_BATCH_SIZE env or _BATCH_SIZE; 1 disables batching).
         db_path: Optional database path override (useful for testing).
 
     Returns:
@@ -374,7 +387,7 @@ def run_scoring(
         columns = jobs[0].keys()
         jobs = [dict(zip(columns, row)) for row in jobs]
 
-    batch_size = max(1, batch_size)
+    batch_size = _resolve_batch_size(batch_size)
     if batch_size == 1:
         log.info("Scoring %d jobs (1 job at a time)...", len(jobs))
     else:

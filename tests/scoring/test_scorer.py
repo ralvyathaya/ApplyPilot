@@ -314,3 +314,28 @@ def test_parse_score_response_multiline_reasoning():
     assert "internship experience is highly relevant" in parsed["reasoning"]
     assert "Overall a solid hire." in parsed["reasoning"]
 
+
+def test_run_scoring_reads_batch_size_from_env_at_runtime(tmp_path, monkeypatch):
+    """LLM_SCORE_BATCH_SIZE set after module import (e.g. via load_env) must
+    control run_scoring() batching when batch_size is not explicitly passed."""
+    db_path = tmp_path / "jobs.db"
+    conn = init_db(db_path)
+    _make_job(conn, "https://example.com/1", score=None)
+    _make_job(conn, "https://example.com/2", title="Product Intern", score=None)
+    _make_job(conn, "https://example.com/3", title="Growth Intern", score=None)
+    monkeypatch.setattr(scorer, "RESUME_PATH", tmp_path / "resume.txt")
+    (tmp_path / "resume.txt").write_text(RESUME, encoding="utf-8")
+    monkeypatch.setenv("LLM_SCORE_BATCH_SIZE", "4")
+
+    client = FakeClient([_batch_json([(0, 8), (1, 7), (2, 9)])])
+    monkeypatch.setattr(scorer, "get_client", lambda: client)
+
+    result = scorer.run_scoring(db_path=db_path)
+
+    assert result["scored"] == 3
+    assert result["errors"] == 0
+    assert len(client.calls) == 1  # all 3 jobs scored in ONE batch call
+
+    close_connection(db_path)
+
+
