@@ -17,7 +17,7 @@ import sqlite3
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlparse
 
 from bs4 import BeautifulSoup
 from playwright.sync_api import sync_playwright
@@ -96,8 +96,140 @@ def resolve_url(raw_url: str, site: str) -> str | None:
     return urljoin(base, raw_url)
 
 
+_LEGACY_URL_REWRITES: tuple[tuple[str, str], ...] = (
+    ("https://www.jobstreet.co.id/", "https://id.jobstreet.com/"),
+    ("http://www.jobstreet.co.id/", "https://id.jobstreet.com/"),
+)
+
+_LOGIN_PATH_MARKERS = (
+    "/login",
+    "/signin",
+    "/sign-in",
+    "/authwall",
+    "/uas/login",
+    "/checkpoint/",
+)
+
+_LOGIN_HOSTS = (
+    "accounts.google.com",
+    "login.microsoftonline.com",
+    "auth0.com",
+)
+
+_GENERIC_INDEX_PATHS = frozenset(
+    {
+        "",
+        "/",
+        "/jobs",
+        "/job",
+        "/loker",
+        "/search",
+        "/search-lowongan",
+        "/careers",
+        "/explore",
+        "/id/en/opportunities/jobs/explore",
+        "/id-id/home",
+        "/id-id/job-board",
+    }
+)
+
+_EXPIRED_BODY_PATTERNS = (
+    "no longer advertised",
+    "no longer accepting applications",
+    "this job is no longer available",
+    "this job has expired",
+    "job has expired",
+    "job posting has been closed",
+    "position has been filled",
+    "lowongan ini sudah tidak tersedia",
+    "lowongan sudah ditutup",
+    "lowongan telah berakhir",
+    "lowongan tidak ditemukan",
+)
+
+
+def _rewrite_legacy_url(url: str) -> str:
+    for old_prefix, new_prefix in _LEGACY_URL_REWRITES:
+        if url.startswith(old_prefix):
+            return new_prefix + url[len(old_prefix):]
+    return url
+
+
+def normalize_canonical_job_urls(conn: sqlite3.Connection) -> dict:
+    """Rewrite known legacy redirecting job URLs to canonical hosts safely."""
+    migrated = 0
+    deduped = 0
+    app_migrated = 0
+
+    for old_prefix, _ in _LEGACY_URL_REWRITES:
+        rows = conn.execute(
+            "SELECT url FROM jobs WHERE url LIKE ?",
+            (f"{old_prefix}%",),
+        ).fetchall()
+        for (old_url,) in rows:
+            new_url = _rewrite_legacy_url(old_url)
+            if new_url == old_url:
+                continue
+            try:
+                conn.execute("UPDATE jobs SET url = ? WHERE url = ?", (new_url, old_url))
+                migrated += 1
+            except sqlite3.IntegrityError:
+                conn.execute("DELETE FROM jobs WHERE url = ?", (old_url,))
+                deduped += 1
+
+        app_rows = conn.execute(
+            "SELECT url, application_url FROM jobs WHERE application_url LIKE ?",
+            (f"{old_prefix}%",),
+        ).fetchall()
+        for row_url, old_app in app_rows:
+            new_app = _rewrite_legacy_url(old_app)
+            if new_app != old_app:
+                conn.execute(
+                    "UPDATE jobs SET application_url = ? WHERE url = ?",
+                    (new_app, row_url),
+                )
+                app_migrated += 1
+
+    if migrated or deduped or app_migrated:
+        conn.commit()
+    return {"migrated": migrated, "deduped": deduped, "app_migrated": app_migrated}
+
+
+def classify_detail_redirect(
+    original_url: str,
+    final_url: str,
+    page_title: str = "",
+    body_text: str = "",
+) -> str | None:
+    """Classify redirects to login walls, removed-listing indexes, or expired pages."""
+    orig = urlparse(original_url or "")
+    final = urlparse(final_url or "")
+    final_host = (final.netloc or "").lower().split(":", 1)[0]
+    final_path = (final.path or "").rstrip("/").lower() or "/"
+
+    if any(h in final_host for h in _LOGIN_HOSTS) or any(
+        marker in final_path for marker in _LOGIN_PATH_MARKERS
+    ):
+        return "redirect_login"
+
+    orig_path = (orig.path or "").rstrip("/").lower() or "/"
+    orig_was_specific = (
+        orig_path not in _GENERIC_INDEX_PATHS
+        and (orig_path.count("/") >= 2 or "jk=" in (orig.query or "").lower())
+    )
+    if orig_was_specific and final_path in _GENERIC_INDEX_PATHS:
+        return "redirect_listing_removed"
+
+    combined_text = f"{page_title or ''}\n{body_text or ''}".lower()
+    if any(pattern in combined_text for pattern in _EXPIRED_BODY_PATTERNS):
+        return "expired"
+
+    return None
+
+
 def resolve_all_urls(conn: sqlite3.Connection) -> dict:
-    """Resolve all relative URLs in the database. Returns stats."""
+    """Resolve all relative URLs and canonicalize legacy redirecting hosts."""
+    canonical_stats = normalize_canonical_job_urls(conn)
     rows = conn.execute("SELECT url, site FROM jobs").fetchall()
     resolved = 0
     failed = 0
@@ -135,8 +267,14 @@ def resolve_all_urls(conn: sqlite3.Connection) -> dict:
             app_resolved += 1
 
     conn.commit()
-    return {"resolved": resolved, "failed": failed, "already_absolute": already_absolute,
-            "app_resolved": app_resolved}
+    return {
+        "resolved": resolved,
+        "failed": failed,
+        "already_absolute": already_absolute,
+        "app_resolved": app_resolved,
+        "canonical_migrated": canonical_stats["migrated"],
+        "canonical_deduped": canonical_stats["deduped"],
+    }
 
 
 def resolve_wttj_urls(conn: sqlite3.Connection) -> int:
@@ -293,6 +431,7 @@ def extract_from_json_ld(intel: dict) -> dict | None:
 # -- Tier 2: Deterministic pattern matching ----------------------------------
 
 APPLY_SELECTORS = [
+    'a[data-automation="job-detail-apply"]',
     'a[href*="apply"]',
     'a[data-testid*="apply"]',
     'a[class*="apply"]',
@@ -309,6 +448,7 @@ APPLY_SELECTORS = [
 ]
 
 DESCRIPTION_SELECTORS = [
+    '[data-automation="jobAdDetails"]',
     '#job-description',
     '#job_description',
     '#jobDescriptionText',
@@ -531,6 +671,11 @@ def clean_description(text: str) -> str:
 # -- Orchestration -----------------------------------------------------------
 
 SITE_DELAYS = {
+    "JobStreet": 2.0,
+    "Glints": 1.5,
+    "Dealls": 1.5,
+    "TechInAsia": 1.5,
+    "kalibrr": 1.0,
     "RemoteOK": 3.0,
     "WelcomeToTheJungle": 2.0,
     "Job Bank Canada": 1.5,
@@ -574,6 +719,30 @@ def scrape_detail_page(page, url: str) -> dict:
         result["elapsed"] = time.time() - t0
         return result
 
+    final_url = getattr(page, "url", "") or url
+    page_title = ""
+    body_preview = ""
+    try:
+        page_title = page.title() or ""
+    except Exception:
+        pass
+    try:
+        body_preview = page.evaluate("() => (document.body?.innerText || '').slice(0, 4000)") or ""
+    except Exception:
+        pass
+
+    redirect_issue = classify_detail_redirect(url, final_url, page_title, body_preview)
+    if redirect_issue in ("expired", "redirect_listing_removed"):
+        result["status"] = "expired"
+        result["error"] = redirect_issue
+        result["elapsed"] = time.time() - t0
+        return result
+    if redirect_issue == "redirect_login":
+        result["status"] = "error"
+        result["error"] = "login_wall"
+        result["elapsed"] = time.time() - t0
+        return result
+
     intel = collect_detail_intelligence(page)
 
     # Tier 1: JSON-LD
@@ -588,6 +757,29 @@ def scrape_detail_page(page, url: str) -> dict:
         result["status"] = "ok" if result.get("application_url") else "partial"
         result["elapsed"] = time.time() - t0
         return result
+
+    # Tier 1.5: JobStreet SEEK_REDUX_DATA structured detail extraction (0 tokens)
+    if "jobstreet." in final_url.lower():
+        try:
+            from applypilot.discovery.jobstreet import extract_detail_from_redux
+
+            seek_detail = extract_detail_from_redux(page.content())
+            if seek_detail:
+                if seek_detail.get("is_expired"):
+                    result["status"] = "expired"
+                    result["error"] = "jobstreet_expired"
+                    result["elapsed"] = time.time() - t0
+                    return result
+                seek_desc = seek_detail.get("full_description")
+                if seek_desc and len(seek_desc) >= 50:
+                    result["full_description"] = seek_desc
+                    result["application_url"] = extract_apply_url_deterministic(page) or final_url
+                    result["tier_used"] = 1
+                    result["status"] = "ok" if result.get("application_url") else "partial"
+                    result["elapsed"] = time.time() - t0
+                    return result
+        except Exception:
+            pass
 
     # Tier 2: Deterministic CSS
     desc = extract_description_deterministic(page)
@@ -682,6 +874,13 @@ def scrape_site_batch(
                         "UPDATE jobs SET full_description = ?, application_url = ?, "
                         "detail_scraped_at = ?, detail_error = NULL WHERE url = ?",
                         (result.get("full_description"), _clean_url(result.get("application_url")), now, url),
+                    )
+                elif status == "expired":
+                    stats["expired"] = stats.get("expired", 0) + 1
+                    conn.execute(
+                        "UPDATE jobs SET apply_status = 'expired', detail_error = ?, "
+                        "detail_scraped_at = ? WHERE url = ?",
+                        (result.get("error", "expired"), now, url),
                     )
                 else:
                     stats["error"] += 1
