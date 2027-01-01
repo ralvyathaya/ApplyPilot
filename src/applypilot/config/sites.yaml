@@ -36,6 +36,11 @@ blocked_sso:
 # Used by detail enrichment to resolve relative URLs scraped from sites.
 # Sites not listed here (or with null) cannot have relative URLs resolved.
 base_urls:
+  "JobStreet": "https://id.jobstreet.com"
+  "Glints": "https://glints.com"
+  "kalibrr": "https://www.kalibrr.com"
+  "Dealls": "https://dealls.com"
+  "TechInAsia": "https://www.techinasia.com"
   "Job Bank Canada": "https://www.jobbank.gc.ca"
   "CareerJet Canada": "https://www.careerjet.ca"
   "BuiltIn Remote": "https://builtin.com"

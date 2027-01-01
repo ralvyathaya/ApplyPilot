@@ -84,7 +84,12 @@ def generate_dashboard(output_path: str | None = None) -> str:
 
     # Color map per site
     colors = {
-        "RemoteOK": "#10b981", "WelcomeToTheJungle": "#f59e0b",
+        "JobStreet": "#e11d48", "Glints": "#06b6d4", "kalibrr": "#2563eb",
+        "Dealls": "#7c3aed", "TechInAsia": "#dc2626",
+        "greenhouse": "#16a34a", "ashby": "#4f46e5", "lever": "#0d9488",
+        "smartrecruiters": "#0284c7", "workable": "#059669",
+        "RemoteOK": "#10b981", "WeWorkRemotely": "#f97316", "Remotive": "#14b8a6",
+        "WelcomeToTheJungle": "#f59e0b",
         "Job Bank Canada": "#3b82f6", "CareerJet Canada": "#8b5cf6",
         "Hacker News Jobs": "#ff6600", "BuiltIn Remote": "#ec4899",
         "TD Bank": "#00a651", "CIBC": "#c41f3e", "RBC": "#003168",

@@ -67,6 +67,18 @@ def _run_kalibrr(search_config: dict, workers: int) -> dict:
     return discover_kalibrr(search_config)
 
 
+def _run_dealls(search_config: dict, workers: int) -> dict:
+    from applypilot.discovery.dealls import discover_dealls
+
+    return discover_dealls(search_config)
+
+
+def _run_techinasia(search_config: dict, workers: int) -> dict:
+    from applypilot.discovery.techinasia import discover_techinasia
+
+    return discover_techinasia(search_config)
+
+
 ADAPTERS: dict[str, AdapterRunner] = {
     "jobspy": _run_jobspy,
     "workday": _run_workday,
@@ -77,6 +89,8 @@ ADAPTERS: dict[str, AdapterRunner] = {
     "remoteboards": _run_remoteboards,
     "direct_ats": _run_direct_ats,
     "kalibrr": _run_kalibrr,
+    "dealls": _run_dealls,
+    "techinasia": _run_techinasia,
 }
 
 

@@ -1,4 +1,9 @@
-from applypilot.discovery.runner import run_discovery_adapters
+from applypilot.discovery.runner import ADAPTERS, run_discovery_adapters
+
+
+def test_runner_registers_indonesian_and_direct_adapters():
+    for name in ("direct_ats", "dealls", "techinasia", "kalibrr", "glints", "jobstreet", "remoteboards", "jobspy"):
+        assert name in ADAPTERS, f"Expected adapter '{name}' in runner.ADAPTERS"
 
 
 def test_runner_isolates_adapter_failures_and_preserves_order():
