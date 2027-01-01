@@ -48,6 +48,27 @@ def test_classify_detail_redirect_detects_removed_search_redirect():
         )
         == "redirect_listing_removed"
     )
+    assert (
+        classify_detail_redirect(
+            "https://id.jobstreet.com/job/99999999",
+            "https://id.jobstreet.com/product-manager-jobs",
+        )
+        == "redirect_listing_removed"
+    )
+    assert (
+        classify_detail_redirect(
+            "https://id.jobstreet.com/job/99999999",
+            "https://id.jobstreet.com/id/jobs",
+        )
+        == "redirect_listing_removed"
+    )
+    assert (
+        classify_detail_redirect(
+            "https://glints.com/id/en/opportunities/jobs/pm/abc",
+            "https://glints.com/id/en/opportunities/jobs",
+        )
+        == "redirect_listing_removed"
+    )
 
 
 def test_classify_detail_redirect_detects_login_wall():
@@ -92,6 +113,23 @@ def test_classify_detail_redirect_detects_expired_banner():
         )
         == "expired"
     )
+    assert (
+        classify_detail_redirect(
+            "https://example.com/jobs/123",
+            "https://example.com/jobs/123",
+            body_text="This position has been filled.",
+        )
+        == "expired"
+    )
+    # Active boilerplate must NOT trigger false-positive expiry
+    assert (
+        classify_detail_redirect(
+            "https://example.com/jobs/123",
+            "https://example.com/jobs/123",
+            body_text="Applications remain open until the position has been filled.",
+        )
+        is None
+    )
 
 
 def test_classify_detail_redirect_allows_canonical_domain_upgrade():
@@ -121,6 +159,19 @@ def test_scrape_detail_page_stops_on_expired_redirect_without_llm():
     assert result["status"] == "expired"
     assert result["error"] == "redirect_listing_removed"
     mock_llm.assert_not_called()
+
+
+def test_scrape_detail_page_marks_http_404_and_410_as_expired():
+    for code in (404, 410):
+        page = MagicMock()
+        resp = MagicMock()
+        resp.status = code
+        page.goto.return_value = resp
+        with patch("applypilot.enrichment.detail.extract_with_llm") as mock_llm:
+            result = scrape_detail_page(page, f"https://id.jobstreet.com/job/{code}")
+        assert result["status"] == "expired"
+        assert result["error"] == f"HTTP {code}"
+        mock_llm.assert_not_called()
 
 
 def test_scrape_detail_page_extracts_jobstreet_redux_without_llm():
@@ -195,4 +246,51 @@ def test_normalize_canonical_job_urls_migrates_and_dedupes(tmp_path):
         ("https://id.jobstreet.com/job/111",),
     ).fetchone()[0]
     assert app_url == "https://id.jobstreet.com/job/111/apply"
+    close_connection(db_path)
+
+
+def test_normalize_canonical_job_urls_merges_rich_legacy_row_on_collision(tmp_path):
+    db_path = tmp_path / "merge_collision.db"
+    conn = init_db(db_path)
+    # Legacy row carries full pipeline state & applied history
+    conn.execute(
+        "INSERT INTO jobs (url, title, site, full_description, fit_score, score_reasoning, "
+        "tailored_resume_path, cover_letter_path, applied_at, apply_status) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            "https://www.jobstreet.co.id/job/333",
+            "Product Analyst",
+            "JobStreet",
+            "Rich legacy description",
+            9,
+            "Strong hybrid match",
+            "/tailored/cv_333.pdf",
+            "/cover/cl_333.pdf",
+            "2026-12-30T10:00:00Z",
+            "applied",
+        ),
+    )
+    # Freshly discovered canonical row has no enrichment/apply progress yet
+    conn.execute(
+        "INSERT INTO jobs (url, title, site) VALUES (?, ?, ?)",
+        ("https://id.jobstreet.com/job/333", "Product Analyst", "JobStreet"),
+    )
+    conn.commit()
+
+    stats = normalize_canonical_job_urls(conn)
+    assert stats["deduped"] == 1
+
+    row = conn.execute(
+        "SELECT full_description, fit_score, score_reasoning, tailored_resume_path, "
+        "cover_letter_path, applied_at, apply_status FROM jobs WHERE url = ?",
+        ("https://id.jobstreet.com/job/333",),
+    ).fetchone()
+    assert row["full_description"] == "Rich legacy description"
+    assert row["fit_score"] == 9
+    assert row["score_reasoning"] == "Strong hybrid match"
+    assert row["tailored_resume_path"] == "/tailored/cv_333.pdf"
+    assert row["cover_letter_path"] == "/cover/cl_333.pdf"
+    assert row["applied_at"] == "2026-12-30T10:00:00Z"
+    assert row["apply_status"] == "applied"
+    assert conn.execute("SELECT COUNT(*) FROM jobs").fetchone()[0] == 1
     close_connection(db_path)

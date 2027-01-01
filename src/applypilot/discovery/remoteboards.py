@@ -67,15 +67,8 @@ RELEVANT_TITLE_TOKENS = frozenset(
         "analyst",
         "analytics",
         "marketing",
-        "growth",
-        "business",
-        "digital",
-        "operations",
-        "strategy",
         "crm",
-        "engagement",
         "campaign",
-        "acquisition",
         "content",
         "junior",
         "intern",
@@ -84,6 +77,36 @@ RELEVANT_TITLE_TOKENS = frozenset(
         "associate",
         "specialist",
     }
+)
+RELEVANT_TITLE_PHRASES = (
+    "digital business",
+    "product operations",
+    "business operations",
+    "growth marketing",
+    "product growth",
+    "growth analyst",
+    "growth associate",
+    "growth intern",
+    "user acquisition",
+    "customer acquisition",
+    "marketing strategy",
+    "customer experience",
+    "customer engagement",
+    "digital transformation",
+    "business intelligence",
+)
+EXCLUDED_TITLE_PHRASES = (
+    "sales executive",
+    "account executive",
+    "talent acquisition",
+    "field operations",
+    "driver operations",
+    "loan operations",
+    "store operations",
+    "business development executive",
+    "warehouse",
+    "forklift",
+    "telemarketing",
 )
 RELEVANT_LOCATION_TOKENS = ("worldwide", "anywhere", "indonesia", "global")
 # Location labels that carry no region information at all. Postings labeled
@@ -171,8 +194,8 @@ _REGION_LOCK_PATTERNS = tuple(
         # "work from anywhere in the Philippines" ("anywhere in the world" is safe:
         # "world" is not a locked region)
         rf"\banywhere\s+(?:in|across|within)\s+{_THE}{_REGION}",
-        # "Philippines (Remote)"
-        rf"{_THE}{_REGION}\s*\(\s*(?:remote|hybrid|onsite)\s*\)",
+        # "Philippines (Remote)", "Singapore (Remote, Full-time)"
+        rf"{_THE}{_REGION}\s*\(\s*(?:remote|hybrid|onsite)(?:\s*[,/|][^)]*)?\)",
         # "staffing partners across the United States", but not "across US time
         # zones" -- timezone overlap is workable from Indonesia, a hiring pool
         # "across <region>" is not.
@@ -249,8 +272,15 @@ def region_lock_detected(short_text: str | None, long_text: str | None = None) -
 
 def title_is_relevant(title: str, tags: list | None = None) -> bool:
     """True when the title/tags match the candidate's role families."""
-    words = {word for word in _WORD_SPLIT_RE.split(str(title).lower()) if word}
+    word_list = [word for word in _WORD_SPLIT_RE.split(str(title).lower()) if word]
+    normalized = " ".join(word_list)
+    padded = f" {normalized} "
+    if any(f" {phrase} " in padded for phrase in EXCLUDED_TITLE_PHRASES):
+        return False
+    words = set(word_list)
     if words & RELEVANT_TITLE_TOKENS:
+        return True
+    if any(f" {phrase} " in padded for phrase in RELEVANT_TITLE_PHRASES):
         return True
     for tag in tags or []:
         if str(tag).lower() in RELEVANT_TITLE_TOKENS:

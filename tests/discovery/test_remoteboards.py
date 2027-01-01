@@ -87,12 +87,27 @@ def test_title_is_relevant_is_word_based():
     assert title_is_relevant("Marketing Intern")
     assert title_is_relevant("Growth Marketing Lead")
     assert title_is_relevant("Digital Business Operations")
+    assert title_is_relevant("Product Operations Associate")
     assert title_is_relevant("CRM Campaign Coordinator")
     assert title_is_relevant("Motion Graphic Artist", tags=["design"])
     # Short tokens must not match inside unrelated words.
     assert not title_is_relevant("Build Engineer")
     assert not title_is_relevant("Full Stack Engineer")
     assert not title_is_relevant("Guided Tour Coordinator")
+    # Review Issue #2: reject noisy non-target sales/HR/field ops titles.
+    assert not title_is_relevant("Sales Executive")
+    assert not title_is_relevant("Talent Acquisition Manager")
+    assert not title_is_relevant("Field Operations")
+    assert not title_is_relevant("Driver Operations")
+    assert not title_is_relevant("Loan Operations")
+    assert not title_is_relevant("Store Operations")
+    assert not title_is_relevant("Business Development Executive")
+
+
+def test_region_lock_detected_catches_parenthesized_multi_tag_location():
+    assert region_lock_detected("Singapore (Remote, Full-time)")
+    assert region_lock_detected("United States (Hybrid, Contract)")
+    assert not region_lock_detected("Jakarta (Remote, Full-time)")
 
 
 def test_build_remotive_url():

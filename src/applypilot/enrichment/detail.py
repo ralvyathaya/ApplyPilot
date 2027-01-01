@@ -121,16 +121,23 @@ _GENERIC_INDEX_PATHS = frozenset(
         "",
         "/",
         "/jobs",
+        "/id/jobs",
         "/job",
         "/loker",
         "/search",
         "/search-lowongan",
         "/careers",
         "/explore",
+        "/id/en/opportunities/jobs",
         "/id/en/opportunities/jobs/explore",
         "/id-id/home",
         "/id-id/job-board",
     }
+)
+
+_CATEGORY_REDIRECT_PATH_PATTERNS = (
+    re.compile(r"^/(?:id/)?[a-z0-9-]+-jobs$"),
+    re.compile(r"^/id-id/(?:home|job-board)/te(?:/|$)"),
 )
 
 _EXPIRED_BODY_PATTERNS = (
@@ -140,11 +147,40 @@ _EXPIRED_BODY_PATTERNS = (
     "this job has expired",
     "job has expired",
     "job posting has been closed",
-    "position has been filled",
+    "this position has been filled",
+    "the position has already been filled",
     "lowongan ini sudah tidak tersedia",
     "lowongan sudah ditutup",
     "lowongan telah berakhir",
     "lowongan tidak ditemukan",
+)
+
+_MERGEABLE_PIPELINE_COLUMNS = (
+    "title",
+    "company",
+    "salary",
+    "description",
+    "location",
+    "site",
+    "strategy",
+    "posted_at",
+    "full_description",
+    "application_url",
+    "detail_scraped_at",
+    "detail_error",
+    "fit_score",
+    "score_reasoning",
+    "scored_at",
+    "tailored_resume_path",
+    "tailored_at",
+    "cover_letter_path",
+    "cover_letter_at",
+    "applied_at",
+    "apply_status",
+    "apply_error",
+    "apply_duration_ms",
+    "apply_task_id",
+    "verification_confidence",
 )
 
 
@@ -153,6 +189,39 @@ def _rewrite_legacy_url(url: str) -> str:
         if url.startswith(old_prefix):
             return new_prefix + url[len(old_prefix):]
     return url
+
+
+def _merge_legacy_row_into_canonical(
+    conn: sqlite3.Connection,
+    old_url: str,
+    new_url: str,
+) -> None:
+    """Preserve non-null pipeline progress from old_url before deleting duplicate."""
+    cols_sql = ", ".join(_MERGEABLE_PIPELINE_COLUMNS)
+    old_row = conn.execute(f"SELECT {cols_sql} FROM jobs WHERE url = ?", (old_url,)).fetchone()
+    new_row = conn.execute(f"SELECT {cols_sql} FROM jobs WHERE url = ?", (new_url,)).fetchone()
+    if not old_row or not new_row:
+        conn.execute("DELETE FROM jobs WHERE url = ?", (old_url,))
+        return
+
+    updates: dict[str, object] = {}
+    for idx, col in enumerate(_MERGEABLE_PIPELINE_COLUMNS):
+        old_val = old_row[idx]
+        new_val = new_row[idx]
+        if col == "application_url" and isinstance(old_val, str):
+            old_val = _rewrite_legacy_url(old_val)
+        if col in ("applied_at", "apply_status") and old_val == "applied" and new_val != "applied":
+            updates[col] = old_val
+        elif (new_val is None or new_val == "") and old_val is not None and old_val != "":
+            updates[col] = old_val
+
+    if updates:
+        set_clause = ", ".join(f"{col} = ?" for col in updates)
+        conn.execute(
+            f"UPDATE jobs SET {set_clause} WHERE url = ?",
+            (*updates.values(), new_url),
+        )
+    conn.execute("DELETE FROM jobs WHERE url = ?", (old_url,))
 
 
 def normalize_canonical_job_urls(conn: sqlite3.Connection) -> dict:
@@ -174,7 +243,7 @@ def normalize_canonical_job_urls(conn: sqlite3.Connection) -> dict:
                 conn.execute("UPDATE jobs SET url = ? WHERE url = ?", (new_url, old_url))
                 migrated += 1
             except sqlite3.IntegrityError:
-                conn.execute("DELETE FROM jobs WHERE url = ?", (old_url,))
+                _merge_legacy_row_into_canonical(conn, old_url, new_url)
                 deduped += 1
 
         app_rows = conn.execute(
@@ -217,7 +286,10 @@ def classify_detail_redirect(
         orig_path not in _GENERIC_INDEX_PATHS
         and (orig_path.count("/") >= 2 or "jk=" in (orig.query or "").lower())
     )
-    if orig_was_specific and final_path in _GENERIC_INDEX_PATHS:
+    final_is_index = final_path in _GENERIC_INDEX_PATHS or any(
+        pat.match(final_path) for pat in _CATEGORY_REDIRECT_PATH_PATTERNS
+    )
+    if orig_was_specific and final_is_index:
         return "redirect_listing_removed"
 
     combined_text = f"{page_title or ''}\n{body_text or ''}".lower()
@@ -701,6 +773,11 @@ def scrape_detail_page(page, url: str) -> dict:
 
     try:
         resp = page.goto(url, timeout=45000)
+        if resp and resp.status in (404, 410):
+            result["status"] = "expired"
+            result["error"] = f"HTTP {resp.status}"
+            result["elapsed"] = time.time() - t0
+            return result
         if resp and resp.status in PERMANENT_FAILURES:
             result["error"] = f"HTTP {resp.status}"
             result["elapsed"] = time.time() - t0

@@ -175,13 +175,7 @@ def is_tia_job_eligible(
             return False
 
     title_lower = job.title.lower()
-    raw_skills = item.get("job_skills") if isinstance(item, dict) else None
-    skill_tags = [
-        str(s.get("name") if isinstance(s, dict) else s)
-        for s in (raw_skills or [])
-        if s
-    ]
-    matches_token = title_is_relevant(job.title, skill_tags)
+    matches_token = title_is_relevant(job.title)
     matches_query = False
     if search_queries:
         for q in search_queries:
@@ -193,7 +187,10 @@ def is_tia_job_eligible(
         return False
 
     loc_lower = (job.location or "").lower()
-    if bool(item.get("is_remote")) or location_is_worldwide(job.location):
+    reject = reject_locations or []
+    if bool(item.get("is_remote")):
+        if any(r.lower() in loc_lower for r in reject):
+            return False
         if region_lock_detected(job.location, job.full_description):
             return False
         return True
@@ -202,11 +199,15 @@ def is_tia_job_eligible(
     if any(a.lower() in loc_lower for a in accept):
         return True
 
-    reject = reject_locations or []
     if any(r.lower() in loc_lower for r in reject):
         return False
 
-    return False
+    city_obj = item.get("city") if isinstance(item.get("city"), dict) else {}
+    city_name = str(city_obj.get("name") or "").strip()
+    if city_name:
+        return False
+
+    return location_is_worldwide(job.location) and not region_lock_detected(job.location, job.full_description)
 
 
 def _discover_with_http(

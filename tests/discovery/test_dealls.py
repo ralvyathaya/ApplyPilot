@@ -183,3 +183,81 @@ def test_discover_dealls_prefilters_and_survives_detail_error(tmp_path):
     assert by_title["Growth Analyst"]["full_description"] is None
     assert by_title["Growth Analyst"]["detail_scraped_at"] is None
     close_connection(db_path)
+
+
+def test_dealls_rejects_sales_executive_even_with_marketing_skills():
+    sales_doc = dict(
+        SAMPLE_DOC,
+        role="Sales Executive",
+        skills=[{"name": "CRM"}, {"name": "Business"}, {"name": "Marketing"}],
+    )
+    assert not is_dealls_job_eligible(sales_doc, accept_locations=["Jakarta"], max_days_old=14)
+
+
+def test_dealls_enforces_max_min_experience_from_fields_requirements_and_title():
+    assert not is_dealls_job_eligible(
+        dict(SAMPLE_DOC, minExperience=3),
+        accept_locations=["Jakarta"],
+        max_min_experience=1,
+    )
+    assert is_dealls_job_eligible(
+        dict(SAMPLE_DOC, minExperience=3),
+        accept_locations=["Jakarta"],
+        max_min_experience=3,
+    )
+    # Senior-only title rejected for fresh-grad cap, while Associate Product Manager passes
+    assert not is_dealls_job_eligible(
+        dict(SAMPLE_DOC, role="Product Marketing Supervisor"),
+        accept_locations=["Jakarta"],
+        max_min_experience=1,
+    )
+    assert is_dealls_job_eligible(
+        dict(SAMPLE_DOC, role="Associate Product Manager"),
+        accept_locations=["Jakarta"],
+        max_min_experience=1,
+    )
+    # Detail requirements mentioning "Minimum 5+ years" rejected
+    senior_detail = dict(
+        SAMPLE_DETAIL,
+        requirements="<ul><li>Minimum 5+ years experience in product management</li></ul>",
+    )
+    assert normalize_dealls_job(SAMPLE_DOC, senior_detail, max_min_experience=1) is None
+
+
+def test_dealls_rejects_foreign_remote_and_non_accepted_indonesian_city():
+    foreign_remote = dict(
+        SAMPLE_DOC,
+        workplaceType="remote",
+        city={"name": "Singapore"},
+        country={"name": "Singapore"},
+    )
+    assert not is_dealls_job_eligible(
+        foreign_remote,
+        accept_locations=["Jakarta", "Bandung"],
+        reject_locations=["Singapore"],
+        max_days_old=14,
+    )
+
+    surabaya_onsite = dict(
+        SAMPLE_DOC,
+        workplaceType="onSite",
+        city={"name": "Surabaya"},
+        country={"name": "Indonesia"},
+    )
+    assert not is_dealls_job_eligible(
+        surabaya_onsite,
+        accept_locations=["Jakarta", "Bandung"],
+        reject_locations=["Singapore"],
+        max_days_old=14,
+    )
+
+    # Remote listing with region-lock fine print in detail description rejected
+    locked_detail = dict(
+        SAMPLE_DETAIL,
+        requirements="<p>Candidates must be based in Singapore.</p>",
+    )
+    assert normalize_dealls_job(
+        dict(SAMPLE_DOC, workplaceType="remote"),
+        locked_detail,
+        max_min_experience=1,
+    ) is None

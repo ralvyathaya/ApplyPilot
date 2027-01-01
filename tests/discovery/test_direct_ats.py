@@ -355,3 +355,89 @@ def test_fetch_workable_jobs_prefilters_before_detail_fetch():
     assert job.application_url == "https://apply.workable.com/ajaib/j/ABC123/apply/"
     assert "Drive lifecycle campaigns" in (job.full_description or "")
     assert "Digital Business or Marketing" in (job.full_description or "")
+
+
+def test_is_job_eligible_rejects_non_accepted_indonesian_onsite_city():
+    assert not is_job_eligible(
+        title="Product Analyst",
+        location_text="Surabaya, Indonesia",
+        description_text="Onsite analytics role in Surabaya.",
+        accept_locations=["Jakarta", "Bandung"],
+    )
+    assert is_job_eligible(
+        title="Product Analyst",
+        location_text="Indonesia",
+        description_text="Country-level Indonesia role.",
+        accept_locations=["Jakarta", "Bandung"],
+    )
+    assert is_job_eligible(
+        title="Product Analyst",
+        location_text="Remote, Indonesia",
+        description_text="Work from anywhere in Indonesia.",
+        accept_locations=["Jakarta", "Bandung"],
+    )
+
+
+def test_fetch_workable_and_smartrecruiters_warn_on_page_cap_truncation(caplog):
+    import logging
+
+    # Workable truncation when nextPage remains after max_pages
+    wk_resp = MagicMock()
+    wk_resp.raise_for_status.return_value = None
+    wk_resp.json.return_value = {
+        "total": 200,
+        "nextPage": "cursor-page-2",
+        "results": [
+            {
+                "shortcode": "W1",
+                "title": "Product Analyst",
+                "remote": False,
+                "location": {"city": "Jakarta", "country": "Indonesia"},
+            }
+        ],
+    }
+    wk_detail = MagicMock()
+    wk_detail.raise_for_status.return_value = None
+    wk_detail.json.return_value = {"description": "<p>Desc</p>"}
+    wk_client = MagicMock()
+    wk_client.post.return_value = wk_resp
+    wk_client.get.return_value = wk_detail
+
+    sleeps = []
+    with caplog.at_level(logging.WARNING):
+        fetch_workable_jobs(
+            wk_client,
+            "amartha",
+            "Amartha",
+            max_pages=1,
+            detail_delay_seconds=0.25,
+            sleep=sleeps.append,
+        )
+    assert any("truncat" in rec.message.lower() or "max_pages" in rec.message.lower() for rec in caplog.records)
+    assert sleeps == [0.25]
+
+    caplog.clear()
+    sr_resp = MagicMock()
+    sr_resp.raise_for_status.return_value = None
+    sr_resp.json.return_value = {
+        "totalFound": 250,
+        "content": [
+            {
+                "id": "s1",
+                "name": "Product Analyst",
+                "location": {"fullLocation": "Jakarta, Indonesia"},
+                "ref": "https://api.smartrecruiters.com/v1/companies/Grab/postings/s1",
+            }
+        ] * 100,
+    }
+    sr_client = MagicMock()
+    sr_client.get.return_value = sr_resp
+    with caplog.at_level(logging.WARNING):
+        fetch_smartrecruiters_jobs(
+            sr_client,
+            "Grab",
+            "Grab",
+            prefilter=lambda *_: False,
+            max_pages=1,
+        )
+    assert any("truncat" in rec.message.lower() or "max_pages" in rec.message.lower() for rec in caplog.records)

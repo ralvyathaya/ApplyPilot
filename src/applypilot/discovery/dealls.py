@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import time
 from collections.abc import Callable
 from typing import Any
@@ -39,8 +40,22 @@ WEB_BASE = "https://dealls.com"
 DEFAULT_LIMIT = 20
 DEFAULT_MAX_PAGES = 2
 DEFAULT_MAX_DAYS_OLD = 14
+DEFAULT_MAX_MIN_EXPERIENCE = 1
 DEFAULT_DELAY = 0.5
 DEFAULT_TIMEOUT = 15.0
+
+_MIN_EXP_RE = re.compile(
+    r"(?:min(?:imum|\.)?|at\s+least|minimal)\s*(\d+)\s*\+?\s*(?:years?|yrs?|tahun)",
+    re.IGNORECASE,
+)
+_SENIOR_TITLE_RE = re.compile(
+    r"\b(?:senior|sr\.?|lead|principal|staff|head|vp|director|supervisor|manager)\b",
+    re.IGNORECASE,
+)
+_ENTRY_QUALIFIER_RE = re.compile(
+    r"\b(?:associate|assistant|junior|jr\.?|intern|internship|trainee|fresh|entry|management\s+trainee)\b",
+    re.IGNORECASE,
+)
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
     "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36"
@@ -145,6 +160,35 @@ def _format_salary(item: dict[str, Any]) -> str | None:
     return None
 
 
+def _extract_min_experience_years(
+    item: dict[str, Any],
+    detail: dict[str, Any] | None = None,
+) -> int | None:
+    """Extract explicit minimum years of experience from fields or requirements text."""
+    for src in (item, detail):
+        if not isinstance(src, dict):
+            continue
+        for key in ("minExperience", "minYearsOfExperience", "experienceMin"):
+            val = src.get(key)
+            if isinstance(val, (int, float)) and not isinstance(val, bool):
+                return int(val)
+    if isinstance(detail, dict):
+        req_text = clean_html_text(detail.get("requirements")) or ""
+        matches = [int(m.group(1)) for m in _MIN_EXP_RE.finditer(req_text)]
+        if matches:
+            return min(matches)
+    return None
+
+
+def _title_is_too_senior(title: str, max_min_experience: int) -> bool:
+    """Reject senior/manager-only titles when capped at fresh-grad/entry experience."""
+    if max_min_experience < 0 or max_min_experience > 1:
+        return False
+    if not _SENIOR_TITLE_RE.search(title):
+        return False
+    return _ENTRY_QUALIFIER_RE.search(title) is None
+
+
 def is_dealls_job_eligible(
     item: dict[str, Any],
     *,
@@ -152,6 +196,7 @@ def is_dealls_job_eligible(
     accept_locations: list[str] | None = None,
     reject_locations: list[str] | None = None,
     max_days_old: int = DEFAULT_MAX_DAYS_OLD,
+    max_min_experience: int = DEFAULT_MAX_MIN_EXPERIENCE,
 ) -> bool:
     """Filter Dealls list items before issuing per-job detail requests."""
     if not isinstance(item, dict):
@@ -166,18 +211,19 @@ def is_dealls_job_eligible(
     if not title:
         return False
 
+    min_exp = _extract_min_experience_years(item)
+    if min_exp is not None and max_min_experience >= 0 and min_exp > max_min_experience:
+        return False
+    if _title_is_too_senior(title, max_min_experience):
+        return False
+
     posted_at = item.get("publishedAt") or item.get("updatedAt") or item.get("createdAt")
     if max_days_old > 0 and posted_at and not published_within_days(posted_at, max_days_old):
         return False
 
-    # Title relevance
+    # Title relevance (do not match via raw skills to prevent non-target sales/HR noise)
     title_lower = title.lower()
-    skills = [
-        str(s.get("name") if isinstance(s, dict) else s)
-        for s in (item.get("skills") or [])
-        if s
-    ]
-    matches_token = title_is_relevant(title, skills)
+    matches_token = title_is_relevant(title)
     matches_query = False
     if search_queries:
         for q in search_queries:
@@ -195,9 +241,13 @@ def is_dealls_job_eligible(
     city_name = (city.get("name") if isinstance(city, dict) else str(city or "")).strip()
     country_name = (country.get("name") if isinstance(country, dict) else str(country or "")).strip()
     loc_combined = " ".join(part for part in (city_name, country_name) if part).lower()
+    formatted_loc = _format_location(item) or ""
+    reject = reject_locations or []
 
     if workplace == "remote":
-        if region_lock_detected(loc_combined):
+        if any(r.lower() in loc_combined for r in reject):
+            return False
+        if region_lock_detected(formatted_loc):
             return False
         return True
 
@@ -205,20 +255,22 @@ def is_dealls_job_eligible(
     if any(a.lower() in loc_combined for a in accept):
         return True
 
-    reject = reject_locations or []
     if any(r.lower() in loc_combined for r in reject):
         return False
 
-    if country_name and country_name.lower() == "indonesia" and not city_name:
+    if city_name:
+        return False
+
+    if country_name and country_name.lower() == "indonesia":
         return True
-    if not loc_combined:
-        return True
-    return location_is_worldwide(loc_combined)
+    return not loc_combined
 
 
 def normalize_dealls_job(
     item: dict[str, Any],
     detail: dict[str, Any] | None = None,
+    *,
+    max_min_experience: int = DEFAULT_MAX_MIN_EXPERIENCE,
 ) -> DiscoveredJob | None:
     """Normalize a Dealls listing + optional detail payload into DiscoveredJob."""
     if not isinstance(item, dict):
@@ -231,6 +283,10 @@ def normalize_dealls_job(
         d_status = str(detail.get("status") or "active").strip().lower()
         if d_status not in ("active", "published", "open", ""):
             return None
+
+    min_exp = _extract_min_experience_years(item, detail)
+    if min_exp is not None and max_min_experience >= 0 and min_exp > max_min_experience:
+        return None
 
     slug = item.get("slug") or (detail.get("slug") if isinstance(detail, dict) else None)
     company_obj = item.get("company") if isinstance(item.get("company"), dict) else {}
@@ -262,10 +318,15 @@ def normalize_dealls_job(
             sections.append(f"Requirements:\n{req_text}")
 
     full_description = "\n\n".join(sections) or None
+    formatted_loc = _format_location(item)
+    workplace = str(item.get("workplaceType") or "").strip().lower()
+    if workplace == "remote" and region_lock_detected(formatted_loc, full_description):
+        return None
+
     skills = [
         str(s.get("name") if isinstance(s, dict) else s)
         for s in (item.get("skills") or [])
-        if s
+        if s and (not isinstance(s, dict) or s.get("name"))
     ]
     if full_description:
         short_desc = full_description[:500]
@@ -288,7 +349,7 @@ def normalize_dealls_job(
         company=str(company_name).strip() if company_name else None,
         salary=salary,
         description=short_desc,
-        location=_format_location(item),
+        location=formatted_loc,
         site="Dealls",
         strategy="dealls_api",
         full_description=full_description,
@@ -308,6 +369,7 @@ def _discover_with_http(
     max_pages = max(1, int(settings.get("max_pages_per_query", DEFAULT_MAX_PAGES)))
     limit = max(1, int(settings.get("limit_per_query", DEFAULT_LIMIT)))
     max_days_old = int(settings.get("max_days_old", DEFAULT_MAX_DAYS_OLD))
+    max_min_experience = int(settings.get("max_min_experience", DEFAULT_MAX_MIN_EXPERIENCE))
     delay = max(0.0, float(settings.get("delay_seconds", DEFAULT_DELAY)))
 
     queries = selected_queries(search_config, max_tier)
@@ -348,6 +410,7 @@ def _discover_with_http(
                     accept_locations=accept_loc,
                     reject_locations=reject_loc,
                     max_days_old=max_days_old,
+                    max_min_experience=max_min_experience,
                 ):
                     continue
                 seen_slugs.add(slug)
@@ -361,7 +424,11 @@ def _discover_with_http(
                 except Exception as exc:  # noqa: BLE001
                     log.debug("Dealls detail fetch skipped for '%s': %s", slug, exc)
 
-                job = normalize_dealls_job(doc, detail_result)
+                job = normalize_dealls_job(
+                    doc,
+                    detail_result,
+                    max_min_experience=max_min_experience,
+                )
                 if job is None or job.url in seen_urls:
                     continue
                 seen_urls.add(job.url)

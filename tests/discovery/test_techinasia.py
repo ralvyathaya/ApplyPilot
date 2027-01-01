@@ -111,6 +111,37 @@ def test_is_tia_job_eligible_checks_freshness_title_and_location():
     assert irrelevant_job is not None
     assert not is_tia_job_eligible(irrelevant_job, irrelevant_item, max_days_old=30)
 
+    # Review Issue #2: Sales Executive must not slip through via generic skill tags
+    sales_item = dict(
+        SAMPLE_ITEM,
+        title="Sales Executive",
+        job_skills=[{"name": "CRM"}, {"name": "Business"}, {"name": "Marketing"}],
+    )
+    sales_job = normalize_tia_job(sales_item)
+    assert sales_job is not None
+    assert not is_tia_job_eligible(
+        sales_job,
+        sales_item,
+        accept_locations=["Jakarta", "Bandung"],
+        max_days_old=30,
+    )
+
+    # Review Issue #4: non-accepted Indonesian onsite city must not pass
+    surabaya_item = dict(
+        SAMPLE_ITEM,
+        is_remote=False,
+        work_arrangement="on-site",
+        city={"name": "Surabaya, Java", "country": {"name": "Indonesia"}},
+    )
+    surabaya_job = normalize_tia_job(surabaya_item)
+    assert surabaya_job is not None
+    assert not is_tia_job_eligible(
+        surabaya_job,
+        surabaya_item,
+        accept_locations=["Jakarta", "Bandung"],
+        max_days_old=30,
+    )
+
 
 def test_discover_techinasia_paginates_stops_cleanly_and_persists(tmp_path):
     page2_item = dict(

@@ -12,6 +12,7 @@ from the employer's HR system.
 from __future__ import annotations
 
 import logging
+import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
@@ -113,9 +114,15 @@ def is_job_eligible(
     if any(a.lower() in loc_lower for a in accept):
         return True
 
-    # Worldwide / open remote check
-    if location_is_worldwide(loc_clean):
-        # Check description and location for region lock exclusions
+    # Country-level "Indonesia" without a specific rejected/non-accepted city
+    if loc_lower in ("indonesia", "id"):
+        return True
+
+    # Worldwide / open remote check (avoid accepting non-remote non-accepted Indonesian cities like "Surabaya, Indonesia")
+    is_remote_or_global = any(
+        tok in loc_lower for tok in ("remote", "worldwide", "anywhere", "global", "distributed", "wfh")
+    )
+    if is_remote_or_global and location_is_worldwide(loc_clean):
         if region_lock_detected(loc_clean, description_text):
             return False
         return True
@@ -125,7 +132,7 @@ def is_job_eligible(
     if any(r.lower() in loc_lower for r in reject):
         return False
 
-    # If location is empty or generic, check if locked
+    # If location is empty, check description for lock phrases
     if not loc_clean:
         return not region_lock_detected(title, description_text)
 
@@ -307,11 +314,15 @@ def fetch_smartrecruiters_jobs(
     prefilter: Callable[[str, str | None, str | None], bool] | None = None,
     query: str | None = None,
     max_pages: int = 5,
+    detail_delay_seconds: float = 0.0,
+    sleep: Callable[[float], None] = time.sleep,
 ) -> list[DiscoveredJob]:
     """Fetch jobs from SmartRecruiters public JSON API with pre-detail filtering."""
     jobs: list[DiscoveredJob] = []
     limit = 100
     offset = 0
+    total_found = 0
+    reached_end = False
 
     for _ in range(max(1, max_pages)):
         params: dict[str, Any] = {"limit": limit, "offset": offset}
@@ -323,6 +334,7 @@ def fetch_smartrecruiters_jobs(
         payload = resp.json() or {}
         content = payload.get("content") or []
         if not isinstance(content, list) or not content:
+            reached_end = True
             break
 
         for item in content:
@@ -348,6 +360,9 @@ def fetch_smartrecruiters_jobs(
             except Exception as exc:  # noqa: BLE001
                 log.debug("SmartRecruiters detail skipped for %s/%s: %s", slug, posting_id, exc)
                 continue
+
+            if detail_delay_seconds > 0:
+                sleep(detail_delay_seconds)
 
             sections = ((detail.get("jobAd") or {}).get("sections") or {})
             desc_parts = []
@@ -380,7 +395,17 @@ def fetch_smartrecruiters_jobs(
         offset += len(content)
         total_found = int(payload.get("totalFound") or 0)
         if len(content) < limit or (total_found and offset >= total_found):
+            reached_end = True
             break
+
+    if not reached_end and total_found and offset < total_found:
+        log.warning(
+            "SmartRecruiters '%s' truncated at max_pages=%d (%d/%d postings fetched)",
+            slug,
+            max_pages,
+            offset,
+            total_found,
+        )
 
     return jobs
 
@@ -407,11 +432,14 @@ def fetch_workable_jobs(
     timeout: float = DEFAULT_TIMEOUT,
     *,
     prefilter: Callable[[str, str | None, str | None], bool] | None = None,
-    max_pages: int = 5,
+    max_pages: int = 10,
+    detail_delay_seconds: float = 0.0,
+    sleep: Callable[[float], None] = time.sleep,
 ) -> list[DiscoveredJob]:
     """Fetch jobs from Workable public v3 list + v2 detail APIs with pre-filtering."""
     jobs: list[DiscoveredJob] = []
     next_token: str | None = None
+    pages_fetched = 0
 
     for _ in range(max(1, max_pages)):
         body: dict[str, Any] = {
@@ -428,8 +456,10 @@ def fetch_workable_jobs(
         resp = client.post(url, json=body, timeout=timeout)
         resp.raise_for_status()
         payload = resp.json() or {}
+        pages_fetched += 1
         results = payload.get("results") or []
         if not isinstance(results, list) or not results:
+            next_token = None
             break
 
         for item in results:
@@ -453,6 +483,9 @@ def fetch_workable_jobs(
             except Exception as exc:  # noqa: BLE001
                 log.debug("Workable detail skipped for %s/%s: %s", slug, shortcode, exc)
                 continue
+
+            if detail_delay_seconds > 0:
+                sleep(detail_delay_seconds)
 
             desc_parts = []
             for label, key in (("", "description"), ("Requirements:\n", "requirements"), ("Benefits:\n", "benefits")):
@@ -483,6 +516,14 @@ def fetch_workable_jobs(
         if not next_token:
             break
 
+    if next_token:
+        log.warning(
+            "Workable '%s' truncated at max_pages=%d (%d pages fetched, more results remain)",
+            slug,
+            max_pages,
+            pages_fetched,
+        )
+
     return jobs
 
 
@@ -492,6 +533,8 @@ def fetch_company_jobs(
     timeout: float = DEFAULT_TIMEOUT,
     *,
     prefilter: Callable[[str, str | None, str | None], bool] | None = None,
+    max_pages: int | None = None,
+    detail_delay_seconds: float = 0.0,
 ) -> list[DiscoveredJob]:
     """Route company fetch according to ATS type."""
     ats = str(company_info.get("ats") or "").lower().strip()
@@ -500,6 +543,8 @@ def fetch_company_jobs(
 
     if not slug:
         return []
+
+    comp_max_pages = company_info.get("max_pages") or max_pages
 
     if ats == "greenhouse":
         return fetch_greenhouse_jobs(client, slug, name, timeout=timeout)
@@ -515,6 +560,8 @@ def fetch_company_jobs(
             timeout=timeout,
             prefilter=prefilter,
             query=company_info.get("query"),
+            max_pages=int(comp_max_pages) if comp_max_pages else 5,
+            detail_delay_seconds=detail_delay_seconds,
         )
     elif ats == "workable":
         return fetch_workable_jobs(
@@ -523,6 +570,8 @@ def fetch_company_jobs(
             name,
             timeout=timeout,
             prefilter=prefilter,
+            max_pages=int(comp_max_pages) if comp_max_pages else 10,
+            detail_delay_seconds=detail_delay_seconds,
         )
     else:
         log.warning("Unsupported ATS type '%s' for company '%s'", ats, name)
@@ -541,6 +590,8 @@ def discover_direct_ats(
     max_days_old = int(adapter_cfg.get("max_days_old", DEFAULT_MAX_DAYS_OLD))
     timeout = float(adapter_cfg.get("timeout_seconds", DEFAULT_TIMEOUT))
     max_workers = int(adapter_cfg.get("max_workers", DEFAULT_MAX_WORKERS))
+    max_pages = adapter_cfg.get("max_pages")
+    detail_delay_seconds = max(0.0, float(adapter_cfg.get("detail_delay_seconds", 0.0)))
     queries = selected_queries(cfg, max_tier)
 
     accept_loc = cfg.get("location_accept")
@@ -583,6 +634,8 @@ def discover_direct_ats(
                     comp_data,
                     timeout,
                     prefilter=_prefilter,
+                    max_pages=max_pages,
+                    detail_delay_seconds=detail_delay_seconds,
                 ): comp_key
                 for comp_key, comp_data in target_companies.items()
             }
