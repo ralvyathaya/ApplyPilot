@@ -474,8 +474,8 @@ def judge_tailored_resume(
         {"role": "system", "content": judge_prompt},
         {"role": "user", "content": (
             f"{prefix}"
-            f"JOB TITLE: {job_title}\n\n"
             f"ORIGINAL RESUME:\n{original_text}\n\n---\n\n"
+            f"JOB TITLE: {job_title}\n\n"
             f"TAILORED RESUME:\n{tailored_text}\n\n"
             "Judge this tailored resume:"
         )},
@@ -484,7 +484,7 @@ def judge_tailored_resume(
     client = get_client()
     response = client.chat(
         messages,
-        max_tokens=512,
+        max_tokens=1536,
         temperature=0.1,
         reasoning_effort=_tailor_reasoning_effort(),
     )

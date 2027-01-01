@@ -348,3 +348,23 @@ def test_duplicate_system_in_user_opt_in_flag(monkeypatch):
     judge_msgs, _ = recorded[0]
     assert judge_msgs[0]["content"] in judge_msgs[1]["content"]
 
+
+def test_judge_uses_generous_max_tokens_and_cache_friendly_prefix(monkeypatch):
+    from applypilot.scoring import tailor as tailor_mod
+
+    recorded = []
+
+    class RecordingClient:
+        def chat(self, messages, **kwargs):
+            recorded.append((messages, kwargs))
+            return "VERDICT: PASS\nISSUES: none"
+
+    monkeypatch.delenv("LLM_DUPLICATE_SYSTEM_IN_USER", raising=False)
+    monkeypatch.setattr(tailor_mod, "get_client", lambda: RecordingClient())
+
+    tailor_mod.judge_tailored_resume(ORIGINAL_RESUME, ORIGINAL_RESUME, "Product Designer", MOCK_PROFILE)
+    judge_msgs, judge_kwargs = recorded[0]
+    assert judge_kwargs.get("max_tokens", 0) >= 1536
+    user_text = judge_msgs[1]["content"]
+    assert user_text.index("ORIGINAL RESUME:") < user_text.index("JOB TITLE:")
+
