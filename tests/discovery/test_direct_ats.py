@@ -7,6 +7,8 @@ from applypilot.discovery.direct_ats import (
     fetch_ashby_jobs,
     fetch_greenhouse_jobs,
     fetch_lever_jobs,
+    fetch_smartrecruiters_jobs,
+    fetch_workable_jobs,
     is_job_eligible,
     load_companies,
 )
@@ -195,3 +197,161 @@ def test_discover_direct_ats_with_mocked_network(tmp_path):
         assert res["duplicates"] == 0
 
     close_connection(test_db)
+
+
+def test_load_companies_includes_indonesia_employers():
+    companies = load_companies()
+    for key, expected_ats in (
+        ("xendit", "greenhouse"),
+        ("acommerce", "greenhouse"),
+        ("airwallex", "ashby"),
+        ("ninjavan", "lever"),
+        ("grab", "smartrecruiters"),
+        ("cermati", "smartrecruiters"),
+        ("ajaib", "workable"),
+        ("amartha", "workable"),
+    ):
+        assert key in companies, f"Missing Indonesia employer '{key}'"
+        assert companies[key]["ats"] == expected_ats
+
+
+def test_fetch_smartrecruiters_jobs_prefilters_before_detail_fetch():
+    list_payload = {
+        "totalFound": 3,
+        "content": [
+            {
+                "id": "sr-1",
+                "name": "Product Analyst",
+                "releasedDate": "2026-12-31T04:24:28Z",
+                "location": {"city": "Jakarta", "country": "id", "fullLocation": "Jakarta, Indonesia", "remote": False},
+                "ref": "https://api.smartrecruiters.com/v1/companies/Cermaticom/postings/sr-1",
+            },
+            {
+                "id": "sr-2",
+                "name": "Growth Marketing Associate",
+                "releasedDate": "2026-12-31T04:24:28Z",
+                "location": {"city": "Jakarta", "country": "id", "fullLocation": "Jakarta, Indonesia", "remote": False},
+                "ref": "https://api.smartrecruiters.com/v1/companies/Cermaticom/postings/sr-2",
+            },
+            {
+                "id": "sr-3",
+                "name": "Forklift Operator",
+                "releasedDate": "2026-12-31T04:24:28Z",
+                "location": {"city": "Berlin", "country": "de", "fullLocation": "Berlin, Germany", "remote": False},
+                "ref": "https://api.smartrecruiters.com/v1/companies/Cermaticom/postings/sr-3",
+            },
+        ],
+    }
+    detail_payload = {
+        "id": "sr-1",
+        "name": "Product Analyst",
+        "postingUrl": "https://jobs.smartrecruiters.com/Cermaticom/sr-1-product-analyst",
+        "applyUrl": "https://jobs.smartrecruiters.com/Cermaticom/sr-1-product-analyst?oga=true",
+        "jobAd": {
+            "sections": {
+                "jobDescription": {"text": "<p>Analyze funnel metrics and SQL cohorts.</p>"},
+                "qualifications": {"text": "<p>Fresh graduate welcome.</p>"},
+            }
+        },
+    }
+
+    called_urls = []
+
+    def fake_get(url, timeout=15.0):
+        called_urls.append(url)
+        resp = MagicMock()
+        resp.raise_for_status.return_value = None
+        if "/postings?" in url or url.endswith("/postings"):
+            resp.json.return_value = list_payload
+            return resp
+        if url.endswith("/sr-1"):
+            resp.json.return_value = detail_payload
+            return resp
+        if url.endswith("/sr-2"):
+            raise RuntimeError("transient 404 on sr-2")
+        raise AssertionError(f"Should not fetch ineligible detail: {url}")
+
+    client = MagicMock()
+    client.get.side_effect = fake_get
+
+    jobs = fetch_smartrecruiters_jobs(
+        client,
+        "Cermaticom",
+        "Cermati",
+        prefilter=lambda title, loc, posted: "jakarta" in (loc or "").lower() and "forklift" not in title.lower(),
+    )
+
+    assert not any("sr-3" in u for u in called_urls)
+    assert len(jobs) == 1
+    job = jobs[0]
+    assert job.site == "smartrecruiters"
+    assert job.company == "Cermati"
+    assert job.url == "https://jobs.smartrecruiters.com/Cermaticom/sr-1-product-analyst"
+    assert job.application_url == "https://jobs.smartrecruiters.com/Cermaticom/sr-1-product-analyst?oga=true"
+    assert "Analyze funnel metrics" in (job.full_description or "")
+    assert "Fresh graduate welcome" in (job.full_description or "")
+
+
+def test_fetch_workable_jobs_prefilters_before_detail_fetch():
+    list_payload = {
+        "total": 2,
+        "results": [
+            {
+                "id": 1,
+                "shortcode": "ABC123",
+                "title": "Product Marketing Associate",
+                "remote": False,
+                "location": {"city": "South Jakarta", "country": "Indonesia"},
+                "published": "2026-12-31T00:00:00Z",
+            },
+            {
+                "id": 2,
+                "shortcode": "SKIP99",
+                "title": "Warehouse Guard",
+                "remote": False,
+                "location": {"city": "London", "country": "United Kingdom"},
+                "published": "2026-12-31T00:00:00Z",
+            },
+        ],
+    }
+    detail_payload = {
+        "shortcode": "ABC123",
+        "title": "Product Marketing Associate",
+        "description": "<p>Drive lifecycle campaigns and go-to-market launches.</p>",
+        "requirements": "<p>Digital Business or Marketing fresh graduate.</p>",
+    }
+
+    post_resp = MagicMock()
+    post_resp.raise_for_status.return_value = None
+    post_resp.json.return_value = list_payload
+
+    get_calls = []
+
+    def fake_get(url, timeout=15.0):
+        get_calls.append(url)
+        resp = MagicMock()
+        resp.raise_for_status.return_value = None
+        resp.json.return_value = detail_payload
+        return resp
+
+    client = MagicMock()
+    client.post.return_value = post_resp
+    client.get.side_effect = fake_get
+
+    jobs = fetch_workable_jobs(
+        client,
+        "ajaib",
+        "Ajaib",
+        prefilter=lambda title, loc, posted: "indonesia" in (loc or "").lower(),
+    )
+
+    assert len(get_calls) == 1
+    assert "ABC123" in get_calls[0]
+    assert len(jobs) == 1
+    job = jobs[0]
+    assert job.site == "workable"
+    assert job.company == "Ajaib"
+    assert job.url == "https://apply.workable.com/ajaib/j/ABC123/"
+    assert job.application_url == "https://apply.workable.com/ajaib/j/ABC123/apply/"
+    assert "Drive lifecycle campaigns" in (job.full_description or "")
+    assert "Digital Business or Marketing" in (job.full_description or "")

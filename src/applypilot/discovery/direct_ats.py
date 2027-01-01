@@ -12,10 +12,12 @@ from the employer's HR system.
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlencode
 
 import httpx
 import yaml
@@ -278,10 +280,218 @@ def fetch_lever_jobs(
     return jobs
 
 
+def _format_sr_location(loc: Any) -> str | None:
+    if not isinstance(loc, dict):
+        return str(loc).strip() if loc else None
+    base = loc.get("fullLocation")
+    if not base:
+        parts = [p for p in (loc.get("city"), loc.get("region"), loc.get("country")) if p]
+        base = ", ".join(str(p) for p in parts)
+    tags = []
+    if loc.get("remote"):
+        tags.append("Remote")
+    if loc.get("hybrid"):
+        tags.append("Hybrid")
+    if tags:
+        suffix = ", ".join(tags)
+        return f"{base} ({suffix})" if base else suffix
+    return str(base).strip() if base else None
+
+
+def fetch_smartrecruiters_jobs(
+    client: httpx.Client,
+    slug: str,
+    company_name: str,
+    timeout: float = DEFAULT_TIMEOUT,
+    *,
+    prefilter: Callable[[str, str | None, str | None], bool] | None = None,
+    query: str | None = None,
+    max_pages: int = 5,
+) -> list[DiscoveredJob]:
+    """Fetch jobs from SmartRecruiters public JSON API with pre-detail filtering."""
+    jobs: list[DiscoveredJob] = []
+    limit = 100
+    offset = 0
+
+    for _ in range(max(1, max_pages)):
+        params: dict[str, Any] = {"limit": limit, "offset": offset}
+        if query:
+            params["q"] = query
+        url = f"https://api.smartrecruiters.com/v1/companies/{slug}/postings?{urlencode(params)}"
+        resp = client.get(url, timeout=timeout)
+        resp.raise_for_status()
+        payload = resp.json() or {}
+        content = payload.get("content") or []
+        if not isinstance(content, list) or not content:
+            break
+
+        for item in content:
+            if not isinstance(item, dict):
+                continue
+            title = str(item.get("name") or "").strip()
+            posting_id = item.get("id")
+            if not title or not posting_id:
+                continue
+            loc_str = _format_sr_location(item.get("location"))
+            posted_at = item.get("releasedDate")
+
+            if prefilter is not None and not prefilter(title, loc_str, posted_at):
+                continue
+
+            detail_url = item.get("ref") or (
+                f"https://api.smartrecruiters.com/v1/companies/{slug}/postings/{posting_id}"
+            )
+            try:
+                d_resp = client.get(detail_url, timeout=timeout)
+                d_resp.raise_for_status()
+                detail = d_resp.json() or {}
+            except Exception as exc:  # noqa: BLE001
+                log.debug("SmartRecruiters detail skipped for %s/%s: %s", slug, posting_id, exc)
+                continue
+
+            sections = ((detail.get("jobAd") or {}).get("sections") or {})
+            desc_parts = []
+            for key in ("companyDescription", "jobDescription", "qualifications", "additionalInformation"):
+                sec = sections.get(key)
+                html_text = sec.get("text") if isinstance(sec, dict) else (sec if isinstance(sec, str) else None)
+                cleaned = clean_html_text(html_text)
+                if cleaned:
+                    desc_parts.append(cleaned)
+            full_desc = "\n\n".join(desc_parts) or None
+
+            job_url = detail.get("postingUrl") or f"https://jobs.smartrecruiters.com/{slug}/{posting_id}"
+            app_url = detail.get("applyUrl") or job_url
+
+            jobs.append(
+                DiscoveredJob(
+                    url=str(job_url),
+                    title=title,
+                    site="smartrecruiters",
+                    strategy="direct_ats",
+                    company=company_name,
+                    location=loc_str,
+                    description=(full_desc[:500] if full_desc else None),
+                    full_description=full_desc,
+                    application_url=str(app_url),
+                    posted_at=str(posted_at) if posted_at else None,
+                )
+            )
+
+        offset += len(content)
+        total_found = int(payload.get("totalFound") or 0)
+        if len(content) < limit or (total_found and offset >= total_found):
+            break
+
+    return jobs
+
+
+def _format_workable_location(item: dict[str, Any]) -> str | None:
+    loc = item.get("location")
+    parts: list[str] = []
+    if isinstance(loc, dict):
+        for k in ("city", "region", "country"):
+            if loc.get(k):
+                parts.append(str(loc[k]).strip())
+    elif isinstance(loc, str) and loc.strip():
+        parts.append(loc.strip())
+    base = ", ".join(dict.fromkeys(parts)) or None
+    if item.get("remote"):
+        return f"{base} (Remote)" if base else "Remote"
+    return base
+
+
+def fetch_workable_jobs(
+    client: httpx.Client,
+    slug: str,
+    company_name: str,
+    timeout: float = DEFAULT_TIMEOUT,
+    *,
+    prefilter: Callable[[str, str | None, str | None], bool] | None = None,
+    max_pages: int = 5,
+) -> list[DiscoveredJob]:
+    """Fetch jobs from Workable public v3 list + v2 detail APIs with pre-filtering."""
+    jobs: list[DiscoveredJob] = []
+    next_token: str | None = None
+
+    for _ in range(max(1, max_pages)):
+        body: dict[str, Any] = {
+            "query": "",
+            "location": [],
+            "department": [],
+            "worktype": [],
+            "remote": [],
+        }
+        if next_token:
+            body["token"] = next_token
+
+        url = f"https://apply.workable.com/api/v3/accounts/{slug}/jobs"
+        resp = client.post(url, json=body, timeout=timeout)
+        resp.raise_for_status()
+        payload = resp.json() or {}
+        results = payload.get("results") or []
+        if not isinstance(results, list) or not results:
+            break
+
+        for item in results:
+            if not isinstance(item, dict):
+                continue
+            shortcode = str(item.get("shortcode") or "").strip()
+            title = str(item.get("title") or "").strip()
+            if not shortcode or not title:
+                continue
+
+            loc_str = _format_workable_location(item)
+            posted_at = item.get("published")
+            if prefilter is not None and not prefilter(title, loc_str, posted_at):
+                continue
+
+            detail_url = f"https://apply.workable.com/api/v2/accounts/{slug}/jobs/{shortcode}"
+            try:
+                d_resp = client.get(detail_url, timeout=timeout)
+                d_resp.raise_for_status()
+                detail = d_resp.json() or {}
+            except Exception as exc:  # noqa: BLE001
+                log.debug("Workable detail skipped for %s/%s: %s", slug, shortcode, exc)
+                continue
+
+            desc_parts = []
+            for label, key in (("", "description"), ("Requirements:\n", "requirements"), ("Benefits:\n", "benefits")):
+                cleaned = clean_html_text(detail.get(key))
+                if cleaned:
+                    desc_parts.append(f"{label}{cleaned}")
+            full_desc = "\n\n".join(desc_parts) or None
+
+            job_url = f"https://apply.workable.com/{slug}/j/{shortcode}/"
+            app_url = f"https://apply.workable.com/{slug}/j/{shortcode}/apply/"
+
+            jobs.append(
+                DiscoveredJob(
+                    url=job_url,
+                    title=title,
+                    site="workable",
+                    strategy="direct_ats",
+                    company=company_name,
+                    location=loc_str,
+                    description=(full_desc[:500] if full_desc else None),
+                    full_description=full_desc,
+                    application_url=app_url,
+                    posted_at=str(posted_at) if posted_at else None,
+                )
+            )
+
+        next_token = payload.get("nextPage")
+        if not next_token:
+            break
+
+    return jobs
+
+
 def fetch_company_jobs(
     client: httpx.Client,
     company_info: dict[str, Any],
     timeout: float = DEFAULT_TIMEOUT,
+    *,
+    prefilter: Callable[[str, str | None, str | None], bool] | None = None,
 ) -> list[DiscoveredJob]:
     """Route company fetch according to ATS type."""
     ats = str(company_info.get("ats") or "").lower().strip()
@@ -297,6 +507,23 @@ def fetch_company_jobs(
         return fetch_ashby_jobs(client, slug, name, timeout=timeout)
     elif ats == "lever":
         return fetch_lever_jobs(client, slug, name, timeout=timeout)
+    elif ats == "smartrecruiters":
+        return fetch_smartrecruiters_jobs(
+            client,
+            slug,
+            name,
+            timeout=timeout,
+            prefilter=prefilter,
+            query=company_info.get("query"),
+        )
+    elif ats == "workable":
+        return fetch_workable_jobs(
+            client,
+            slug,
+            name,
+            timeout=timeout,
+            prefilter=prefilter,
+        )
     else:
         log.warning("Unsupported ATS type '%s' for company '%s'", ats, name)
         return []
@@ -335,10 +562,28 @@ def discover_direct_ats(
     discovered: list[DiscoveredJob] = []
     errors = 0
 
+    def _prefilter(title: str, location_text: str | None, posted_at: str | None) -> bool:
+        return is_job_eligible(
+            title=title,
+            location_text=location_text,
+            description_text=None,
+            search_queries=queries,
+            accept_locations=accept_loc,
+            reject_locations=reject_loc,
+            posted_at=posted_at,
+            max_days_old=max_days_old,
+        )
+
     with httpx.Client(headers=DEFAULT_HEADERS, follow_redirects=True) as client:
         with ThreadPoolExecutor(max_workers=max_workers) as executor:
             future_to_company = {
-                executor.submit(fetch_company_jobs, client, comp_data, timeout): comp_key
+                executor.submit(
+                    fetch_company_jobs,
+                    client,
+                    comp_data,
+                    timeout,
+                    prefilter=_prefilter,
+                ): comp_key
                 for comp_key, comp_data in target_companies.items()
             }
             for future in as_completed(future_to_company):

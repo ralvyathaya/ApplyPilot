@@ -1,13 +1,71 @@
 # Direct ATS employer registry for ApplyPilot
-# Direct company career portals using public JSON APIs (Greenhouse, Lever, Ashby).
-# Zero scraping hurdles, zero bot challenges, 100% genuine active listings.
-#
-# Supported ats types:
+# Direct company career portals using public JSON APIs:
 #   - greenhouse: https://boards-api.greenhouse.io/v1/boards/{slug}/jobs?content=true
 #   - ashby: https://api.ashbyhq.com/posting-api/job-board/{slug}
 #   - lever: https://api.lever.co/v0/postings/{slug}?mode=json
+#   - smartrecruiters: https://api.smartrecruiters.com/v1/companies/{slug}/postings
+#   - workable: https://apply.workable.com/api/v3/accounts/{slug}/jobs
 
 companies:
+  # ── Indonesia & SEA Tech Employers (Live-Verified) ─────────────────────
+  xendit:
+    name: "Xendit"
+    ats: "greenhouse"
+    slug: "xendit"
+
+  acommerce:
+    name: "aCommerce"
+    ats: "greenhouse"
+    slug: "acommerce"
+
+  agoda:
+    name: "Agoda"
+    ats: "greenhouse"
+    slug: "agoda"
+
+  airwallex:
+    name: "Airwallex"
+    ats: "ashby"
+    slug: "airwallex"
+
+  ninjavan:
+    name: "Ninja Van"
+    ats: "lever"
+    slug: "ninjavan"
+
+  grab:
+    name: "Grab"
+    ats: "smartrecruiters"
+    slug: "Grab"
+    query: "Indonesia"
+
+  cermati:
+    name: "Cermati (Indodana)"
+    ats: "smartrecruiters"
+    slug: "Cermaticom"
+
+  bosch:
+    name: "Bosch Indonesia"
+    ats: "smartrecruiters"
+    slug: "BoschGroup"
+    query: "Indonesia"
+
+  nielseniq:
+    name: "NielsenIQ Indonesia"
+    ats: "smartrecruiters"
+    slug: "NielsenIQ"
+    query: "Indonesia"
+
+  ajaib:
+    name: "Ajaib"
+    ats: "workable"
+    slug: "ajaib"
+
+  amartha:
+    name: "Amartha"
+    ats: "workable"
+    slug: "amartha"
+
   # ── Greenhouse Boards (Remote / Global / APAC) ──────────────────────────
   gitlab:
     name: "GitLab"
