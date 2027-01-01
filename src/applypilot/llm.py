@@ -80,17 +80,60 @@ _throttle_lock = threading.Lock()
 _last_request_at = 0.0
 
 
+def _get_min_interval() -> float:
+    raw = os.environ.get("LLM_MIN_INTERVAL")
+    if raw is not None and raw.strip() != "":
+        try:
+            return float(raw)
+        except ValueError:
+            pass
+    return _MIN_REQUEST_INTERVAL
+
+
 def _throttle() -> None:
     """Block so consecutive requests respect the minimum interval."""
     global _last_request_at
-    if _MIN_REQUEST_INTERVAL <= 0:
+    interval = _get_min_interval()
+    if interval <= 0:
         return
     with _throttle_lock:
         now = time.monotonic()
-        wait = _last_request_at + _MIN_REQUEST_INTERVAL - now
+        wait = _last_request_at + interval - now
         if wait > 0:
             time.sleep(wait)
         _last_request_at = time.monotonic()
+
+
+_DISABLE_REASONING_VALUES = frozenset({"none", "off", "false", "0"})
+
+
+def _apply_reasoning_config(
+    payload: dict,
+    target_is_gemini: bool,
+    reasoning_effort: str | None = None,
+) -> bool:
+    """Attach reasoning config to an OpenAI-compat payload.
+
+    Returns True if a reasoning parameter was added.
+    """
+    raw = (
+        reasoning_effort
+        if reasoning_effort is not None
+        else os.environ.get("LLM_REASONING_EFFORT", "")
+    )
+    effort = raw.strip().lower()
+    if not effort:
+        return False
+
+    if target_is_gemini:
+        payload["reasoning_effort"] = effort
+        return True
+
+    if effort in _DISABLE_REASONING_VALUES:
+        payload["reasoning"] = {"enabled": False}
+    else:
+        payload["reasoning_effort"] = effort
+    return True
 
 
 _GEMINI_COMPAT_BASE = "https://generativelanguage.googleapis.com/v1beta/openai"
@@ -113,7 +156,9 @@ class LLMClient:
     ) -> None:
         self.base_url = base_url
         self.api_key = api_key
-        self._client = httpx.Client(timeout=_TIMEOUT)
+        raw_timeout = os.environ.get("LLM_TIMEOUT", "").strip()
+        timeout = float(raw_timeout) if raw_timeout else _TIMEOUT
+        self._client = httpx.Client(timeout=timeout)
         self._use_native_gemini: bool = False
         self._is_gemini: bool = base_url.startswith(_GEMINI_COMPAT_BASE)
 
@@ -127,6 +172,9 @@ class LLMClient:
 
         combined = extra_from_model + (fallback_models or []) + env_fallbacks
         self.fallback_models: list[str] = [m for m in dict.fromkeys(combined) if m != self.model]
+        self._has_explicit_fallbacks: bool = bool(
+            extra_from_model or fallback_models or env_fallbacks
+        )
 
     def _resolve_endpoint(self, model_name: str) -> tuple[str, str, str, bool]:
         """Resolve (base_url, model, api_key, is_gemini) for a candidate model.
@@ -213,6 +261,7 @@ class LLMClient:
         base_url: str | None = None,
         api_key: str | None = None,
         is_gemini: bool = False,
+        reasoning_effort: str | None = None,
     ) -> str:
         """Call the OpenAI-compatible endpoint."""
         target_model = model_name or self.model
@@ -230,16 +279,30 @@ class LLMClient:
             "temperature": temperature,
             "max_tokens": max_tokens,
         }
-        if target_is_gemini:
-            effort = os.environ.get("LLM_REASONING_EFFORT", "").strip()
-            if effort:
-                payload["reasoning_effort"] = effort
+        has_reasoning_param = _apply_reasoning_config(
+            payload, target_is_gemini, reasoning_effort=reasoning_effort
+        )
 
         resp = self._client.post(
             f"{target_url}/chat/completions",
             json=payload,
             headers=headers,
         )
+
+        if resp.status_code == 400 and has_reasoning_param:
+            log.warning(
+                "Model '%s' rejected reasoning parameter (HTTP 400). "
+                "Retrying once without reasoning config.",
+                target_model,
+            )
+            retry_payload = {
+                k: v for k, v in payload.items() if k not in ("reasoning", "reasoning_effort")
+            }
+            resp = self._client.post(
+                f"{target_url}/chat/completions",
+                json=retry_payload,
+                headers=headers,
+            )
 
         if resp.status_code == 403 and target_is_gemini:
             raise _GeminiCompatForbidden(resp)
@@ -268,11 +331,12 @@ class LLMClient:
         messages: list[dict],
         temperature: float = 0.0,
         max_tokens: int = 4096,
+        reasoning_effort: str | None = None,
     ) -> str:
         """Send a chat completion request with automatic model and provider fallback."""
         candidates = [self.model] + [m for m in self.fallback_models if m != self.model]
         gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
-        if gemini_key and not self._is_gemini:
+        if gemini_key and not self._is_gemini and not self._has_explicit_fallbacks:
             if not any("gemini" in m.lower() for m in candidates):
                 candidates.append("gemini-3.8-flash")
 
@@ -303,6 +367,7 @@ class LLMClient:
                         req_messages, temperature, max_tokens,
                         model_name=cand_model, base_url=cand_base_url,
                         api_key=cand_api_key, is_gemini=cand_is_gemini,
+                        reasoning_effort=reasoning_effort,
                     )
 
                 except _GeminiCompatForbidden:
@@ -409,10 +474,6 @@ class LLMClient:
                         )
                         break
                     raise
-
-        if last_error:
-            raise RuntimeError(f"All configured LLM models failed ({', '.join(candidates)}). Last error: {last_error}")
-        raise RuntimeError("LLM request failed after all models and retries")
 
         if last_error:
             raise RuntimeError(f"All configured LLM models failed ({', '.join(candidates)}). Last error: {last_error}")

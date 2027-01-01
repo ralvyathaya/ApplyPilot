@@ -137,3 +137,137 @@ def test_cross_provider_fallback_execution(monkeypatch):
         assert "generativelanguage.googleapis.com" in str(mock_post.call_args_list[1][0][0])
         auth_header = mock_post.call_args_list[1][1]["headers"]["Authorization"]
         assert auth_header == "Bearer gemini-secret-key"
+
+
+def test_reasoning_effort_none_sends_reasoning_disabled_on_non_gemini(monkeypatch):
+    monkeypatch.setenv("LLM_REASONING_EFFORT", "none")
+    monkeypatch.setenv("LLM_MIN_INTERVAL", "0")
+
+    client = LLMClient(
+        base_url="https://api.cosmosin.io/v1",
+        api_key="cosmo-key",
+        model="deepseek-v4.1-flash",
+    )
+    req = httpx.Request("POST", "https://api.cosmosin.io/v1/chat/completions")
+    ok_resp = httpx.Response(
+        200,
+        request=req,
+        json={"choices": [{"message": {"role": "assistant", "content": "OK"}}]},
+    )
+
+    with patch.object(client._client, "post", return_value=ok_resp) as mock_post:
+        assert client.ask("Score this") == "OK"
+        payload = mock_post.call_args[1]["json"]
+        assert payload.get("reasoning") == {"enabled": False}
+        assert "reasoning_effort" not in payload
+
+
+def test_reasoning_effort_low_override_on_non_gemini(monkeypatch):
+    monkeypatch.setenv("LLM_REASONING_EFFORT", "none")
+    monkeypatch.setenv("LLM_MIN_INTERVAL", "0")
+
+    client = LLMClient(
+        base_url="https://api.cosmosin.io/v1",
+        api_key="cosmo-key",
+        model="deepseek-v4.1-flash",
+    )
+    req = httpx.Request("POST", "https://api.cosmosin.io/v1/chat/completions")
+    ok_resp = httpx.Response(
+        200,
+        request=req,
+        json={"choices": [{"message": {"role": "assistant", "content": "{}"}}]},
+    )
+
+    with patch.object(client._client, "post", return_value=ok_resp) as mock_post:
+        assert client.ask("Tailor this", reasoning_effort="low") == "{}"
+        payload = mock_post.call_args[1]["json"]
+        assert payload.get("reasoning_effort") == "low"
+        assert "reasoning" not in payload
+
+
+def test_reasoning_effort_none_sends_reasoning_effort_on_gemini(monkeypatch):
+    monkeypatch.setenv("LLM_REASONING_EFFORT", "none")
+    monkeypatch.setenv("LLM_MIN_INTERVAL", "0")
+
+    client = LLMClient(
+        base_url="https://generativelanguage.googleapis.com/v1beta/openai",
+        api_key="gemini-key",
+        model="gemini-3.8-flash",
+    )
+    req = httpx.Request("POST", "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions")
+    ok_resp = httpx.Response(
+        200,
+        request=req,
+        json={"choices": [{"message": {"role": "assistant", "content": "OK"}}]},
+    )
+
+    with patch.object(client._client, "post", return_value=ok_resp) as mock_post:
+        assert client.ask("Hello") == "OK"
+        payload = mock_post.call_args[1]["json"]
+        assert payload.get("reasoning_effort") == "none"
+        assert "reasoning" not in payload
+
+
+def test_reasoning_400_retries_once_without_reasoning_field(monkeypatch):
+    monkeypatch.setenv("LLM_REASONING_EFFORT", "none")
+    monkeypatch.setenv("LLM_MIN_INTERVAL", "0")
+
+    client = LLMClient(
+        base_url="https://api.example.com/v1",
+        api_key="mock-key",
+        model="strict-model",
+    )
+    req = httpx.Request("POST", "https://api.example.com/v1/chat/completions")
+    bad_req = httpx.Response(
+        400,
+        request=req,
+        json={"error": {"message": "Unrecognized request argument: reasoning"}},
+    )
+    ok_resp = httpx.Response(
+        200,
+        request=req,
+        json={"choices": [{"message": {"role": "assistant", "content": "Recovered"}}]},
+    )
+
+    with patch.object(client._client, "post", side_effect=[bad_req, ok_resp]) as mock_post:
+        assert client.ask("Hello") == "Recovered"
+        assert mock_post.call_count == 2
+        first_payload = mock_post.call_args_list[0][1]["json"]
+        second_payload = mock_post.call_args_list[1][1]["json"]
+        assert first_payload.get("reasoning") == {"enabled": False}
+        assert "reasoning" not in second_payload
+        assert "reasoning_effort" not in second_payload
+
+
+def test_explicit_fallback_models_does_not_auto_append_gemini(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "gemini-secret-key")
+    monkeypatch.setenv("LLM_FALLBACK_MODELS", "hy4-flash")
+    monkeypatch.setenv("LLM_MIN_INTERVAL", "0")
+
+    client = LLMClient(
+        base_url="https://api.cosmosin.io/v1",
+        api_key="cosmo-key",
+        model="deepseek-v4.1-flash",
+    )
+    req = httpx.Request("POST", "https://api.cosmosin.io/v1/chat/completions")
+    fail_resp = httpx.Response(500, request=req, text="Server error")
+
+    with patch.object(client._client, "post", side_effect=[fail_resp, fail_resp]) as mock_post:
+        with pytest.raises(httpx.HTTPStatusError):
+            client.ask("Hello")
+        assert mock_post.call_count == 2
+        urls = [str(call[0][0]) for call in mock_post.call_args_list]
+        assert all("generativelanguage.googleapis.com" not in u for u in urls)
+
+
+def test_throttle_reads_llm_min_interval_at_runtime(monkeypatch):
+    import time
+    from applypilot import llm as llm_mod
+
+    monkeypatch.setenv("LLM_MIN_INTERVAL", "0")
+    monkeypatch.setattr(llm_mod, "_last_request_at", time.monotonic())
+
+    with patch.object(llm_mod.time, "sleep") as mock_sleep:
+        llm_mod._throttle()
+        mock_sleep.assert_not_called()
+
