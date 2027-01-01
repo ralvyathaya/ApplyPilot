@@ -1,4 +1,5 @@
 import json
+from datetime import datetime, timedelta, timezone
 import pytest
 from unittest.mock import MagicMock, patch
 
@@ -17,7 +18,7 @@ from applypilot.discovery.models import DiscoveredJob
 
 def test_build_search_url():
     url = build_search_url("Junior UI/UX Designer", page=2)
-    assert url == "https://www.kalibrr.com/id-ID/job-board/te/junior-ui-ux-designer/2"
+    assert url == "https://www.kalibrr.com/id-ID/home/te/junior-ui-ux-designer/2"
 
 
 def test_extract_jobs_from_html():
@@ -93,13 +94,14 @@ def test_is_kalibrr_job_eligible():
         "isWorkFromHome": False,
         "googleLocation": {"addressComponents": {"city": "Jakarta"}},
     }
+    recent_iso = (datetime.now(timezone.utc) - timedelta(days=2)).isoformat()
     job_id = DiscoveredJob(
         url="https://kalibrr.com/1",
         title="UI/UX Designer",
         site="kalibrr",
         strategy="kalibrr_api",
         location="Jakarta",
-        posted_at="2026-09-26T00:00:00Z",
+        posted_at=recent_iso,
     )
     assert is_kalibrr_job_eligible(job_id, raw_item_id, accept_locations=["Jakarta"], max_days_old=7)
 

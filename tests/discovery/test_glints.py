@@ -72,8 +72,19 @@ def test_normalize_job_maps_all_fields():
     assert job.strategy == "glints_http"
     assert "Industry: Technology" in job.description
     assert "Skills: Figma, User Research" in job.description
+    assert job.posted_at == "2025-09-10"
     # No description from search results; enrichment must fetch it.
     assert job.full_description is None
+
+
+def test_normalize_job_prefers_updated_at_and_enforces_max_days_old():
+    recent = dict(SAMPLE_ITEM, updatedAt="2099-01-01T00:00:00Z", createdAt="2020-01-01T00:00:00Z")
+    job = normalize_job(recent, max_days_old=30)
+    assert job is not None
+    assert job.posted_at == "2099-01-01T00:00:00Z"
+
+    stale = dict(SAMPLE_ITEM, updatedAt="2020-01-01T00:00:00Z", createdAt="2020-01-01T00:00:00Z")
+    assert normalize_job(stale, max_days_old=30) is None
 
 
 def test_normalize_job_skips_experienced_roles():

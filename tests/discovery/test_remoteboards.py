@@ -85,6 +85,9 @@ def test_title_is_relevant_is_word_based():
     assert title_is_relevant("Product Analyst")
     assert title_is_relevant("Junior Data Engineer")
     assert title_is_relevant("Marketing Intern")
+    assert title_is_relevant("Growth Marketing Lead")
+    assert title_is_relevant("Digital Business Operations")
+    assert title_is_relevant("CRM Campaign Coordinator")
     assert title_is_relevant("Motion Graphic Artist", tags=["design"])
     # Short tokens must not match inside unrelated words.
     assert not title_is_relevant("Build Engineer")

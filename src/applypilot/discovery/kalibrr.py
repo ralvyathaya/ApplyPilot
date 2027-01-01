@@ -57,7 +57,7 @@ NEXT_DATA_RE = re.compile(
 def build_search_url(query: str, page: int = 1) -> str:
     """Build a search URL for Kalibrr job board."""
     slug = kebab_slug(query)
-    return f"{BASE_URL}/id-ID/job-board/te/{slug}/{page}"
+    return f"{BASE_URL}/id-ID/home/te/{slug}/{page}"
 
 
 def extract_jobs_from_html(html: str) -> tuple[list[dict[str, Any]], int]:

@@ -22,7 +22,12 @@ import httpx
 
 from applypilot import config
 from applypilot.database import init_db, store_discovered_jobs
-from applypilot.discovery._util import adapter_config, kebab_slug, selected_queries
+from applypilot.discovery._util import (
+    adapter_config,
+    kebab_slug,
+    published_within_days,
+    selected_queries,
+)
 from applypilot.discovery.models import DiscoveredJob
 
 log = logging.getLogger(__name__)
@@ -128,15 +133,25 @@ def _format_salary(salaries) -> str | None:
     return None
 
 
-def normalize_job(item: dict, *, max_min_experience: int = 1) -> DiscoveredJob | None:
+def normalize_job(
+    item: dict,
+    *,
+    max_min_experience: int = 1,
+    max_days_old: int = 0,
+) -> DiscoveredJob | None:
     """Normalize one Glints SSR job; None when unusable or out of scope.
 
     Skips postings that clearly require more experience than a fresh graduate
-    has, and foreign postings unless they are remote.
+    has, postings older than max_days_old (when configured), and foreign
+    postings unless they are remote.
     """
     job_id = item.get("id")
     title = item.get("title")
     if not job_id or not title:
+        return None
+
+    posted_at = item.get("updatedAt") or item.get("createdAt")
+    if max_days_old > 0 and posted_at and not published_within_days(posted_at, max_days_old):
         return None
 
     min_years = item.get("minYearsOfExperience")
@@ -194,6 +209,7 @@ def normalize_job(item: dict, *, max_min_experience: int = 1) -> DiscoveredJob |
         location=str(location) if location else None,
         site="Glints",
         strategy="glints_http",
+        posted_at=str(posted_at) if posted_at else None,
     )
 
 
@@ -207,6 +223,7 @@ def _discover_with_http(
     maximum_tier = int(settings.get("max_tier", 2))
     delay = max(0.0, float(settings.get("delay_seconds", 1.5)))
     max_min_experience = int(settings.get("max_min_experience", 1))
+    max_days_old = int(settings.get("max_days_old", 0))
     queries = selected_queries(search_config, maximum_tier)
 
     found = new = existing = errors = 0
@@ -228,7 +245,11 @@ def _discover_with_http(
 
         batch = []
         for item in extract_jobs(payload):
-            job = normalize_job(item, max_min_experience=max_min_experience)
+            job = normalize_job(
+                item,
+                max_min_experience=max_min_experience,
+                max_days_old=max_days_old,
+            )
             if job is None or job.url in seen:
                 continue
             seen.add(job.url)
