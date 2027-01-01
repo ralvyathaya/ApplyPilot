@@ -271,3 +271,74 @@ def test_throttle_reads_llm_min_interval_at_runtime(monkeypatch):
         llm_mod._throttle()
         mock_sleep.assert_not_called()
 
+
+def test_reasoning_400_caches_unsupported_key_after_recovery(monkeypatch):
+    monkeypatch.setenv("LLM_REASONING_EFFORT", "none")
+    monkeypatch.setenv("LLM_MIN_INTERVAL", "0")
+
+    client = LLMClient(
+        base_url="https://api.example.com/v1",
+        api_key="mock-key",
+        model="strict-model",
+    )
+    req = httpx.Request("POST", "https://api.example.com/v1/chat/completions")
+    bad_req = httpx.Response(400, request=req, json={"error": {"message": "Unknown param: reasoning"}})
+    ok_resp = httpx.Response(
+        200, request=req, json={"choices": [{"message": {"role": "assistant", "content": "OK"}}]}
+    )
+
+    with patch.object(client._client, "post", side_effect=[bad_req, ok_resp, ok_resp]) as mock_post:
+        assert client.ask("First") == "OK"
+        assert client.ask("Second") == "OK"
+        assert mock_post.call_count == 3
+        third_payload = mock_post.call_args_list[2][1]["json"]
+        assert "reasoning" not in third_payload
+        assert "reasoning_effort" not in third_payload
+
+
+def test_reasoning_disable_normalizes_for_gemini_and_openai(monkeypatch):
+    monkeypatch.setenv("LLM_MIN_INTERVAL", "0")
+
+    # Gemini with "off" must normalize to "none"
+    monkeypatch.setenv("LLM_REASONING_EFFORT", "off")
+    gemini_client = LLMClient(
+        base_url="https://generativelanguage.googleapis.com/v1beta/openai",
+        api_key="g-key",
+        model="gemini-3.8-flash",
+    )
+    req_g = httpx.Request("POST", "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions")
+    ok_g = httpx.Response(200, request=req_g, json={"choices": [{"message": {"role": "assistant", "content": "OK"}}]})
+    with patch.object(gemini_client._client, "post", return_value=ok_g) as mock_g:
+        assert gemini_client.ask("Hi") == "OK"
+        g_payload = mock_g.call_args[1]["json"]
+        assert g_payload.get("reasoning_effort") == "none"
+        assert "reasoning" not in g_payload
+
+    # OpenAI with "none" must use reasoning_effort="none", not OpenRouter/Cosmos reasoning object
+    monkeypatch.setenv("LLM_REASONING_EFFORT", "none")
+    openai_client = LLMClient(
+        base_url="https://api.openai.com/v1",
+        api_key="o-key",
+        model="gpt-4o-mini",
+    )
+    req_o = httpx.Request("POST", "https://api.openai.com/v1/chat/completions")
+    ok_o = httpx.Response(200, request=req_o, json={"choices": [{"message": {"role": "assistant", "content": "OK"}}]})
+    with patch.object(openai_client._client, "post", return_value=ok_o) as mock_o:
+        assert openai_client.ask("Hi") == "OK"
+        o_payload = mock_o.call_args[1]["json"]
+        assert o_payload.get("reasoning_effort") == "none"
+        assert "reasoning" not in o_payload
+
+
+def test_llm_timeout_reads_env_at_runtime_and_handles_invalid(monkeypatch):
+    from applypilot import llm as llm_mod
+
+    monkeypatch.setenv("LLM_TIMEOUT", "42")
+    c_valid = LLMClient(base_url="https://api.example.com/v1", api_key="k", model="m")
+    assert c_valid._client.timeout.read == 42.0
+
+    for bad_val in ("60s", "0", "-5", "nan", "inf"):
+        monkeypatch.setenv("LLM_TIMEOUT", bad_val)
+        c_bad = LLMClient(base_url="https://api.example.com/v1", api_key="k", model="m")
+        assert c_bad._client.timeout.read == llm_mod._TIMEOUT
+

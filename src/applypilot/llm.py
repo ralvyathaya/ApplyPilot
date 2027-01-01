@@ -10,6 +10,7 @@ LLM_MODEL env var overrides the model name for any provider.
 """
 
 import logging
+import math
 import os
 import threading
 import time
@@ -107,14 +108,28 @@ def _throttle() -> None:
 _DISABLE_REASONING_VALUES = frozenset({"none", "off", "false", "0"})
 
 
+def _get_timeout() -> float:
+    raw = os.environ.get("LLM_TIMEOUT", "").strip()
+    if raw:
+        try:
+            val = float(raw)
+            if math.isfinite(val) and val > 0:
+                return val
+        except ValueError:
+            pass
+        log.warning("Ignoring invalid LLM_TIMEOUT=%r; falling back to %.1fs", raw, _TIMEOUT)
+    return _TIMEOUT
+
+
 def _apply_reasoning_config(
     payload: dict,
     target_is_gemini: bool,
+    target_url: str = "",
     reasoning_effort: str | None = None,
-) -> bool:
+) -> str | None:
     """Attach reasoning config to an OpenAI-compat payload.
 
-    Returns True if a reasoning parameter was added.
+    Returns the attached payload key ('reasoning' or 'reasoning_effort'), or None.
     """
     raw = (
         reasoning_effort
@@ -123,17 +138,19 @@ def _apply_reasoning_config(
     )
     effort = raw.strip().lower()
     if not effort:
-        return False
+        return None
 
-    if target_is_gemini:
-        payload["reasoning_effort"] = effort
-        return True
+    uses_effort_enum = target_is_gemini or target_url.startswith("https://api.openai.com")
+    if uses_effort_enum:
+        payload["reasoning_effort"] = "none" if effort in _DISABLE_REASONING_VALUES else effort
+        return "reasoning_effort"
 
     if effort in _DISABLE_REASONING_VALUES:
         payload["reasoning"] = {"enabled": False}
-    else:
-        payload["reasoning_effort"] = effort
-    return True
+        return "reasoning"
+
+    payload["reasoning_effort"] = effort
+    return "reasoning_effort"
 
 
 _GEMINI_COMPAT_BASE = "https://generativelanguage.googleapis.com/v1beta/openai"
@@ -156,11 +173,10 @@ class LLMClient:
     ) -> None:
         self.base_url = base_url
         self.api_key = api_key
-        raw_timeout = os.environ.get("LLM_TIMEOUT", "").strip()
-        timeout = float(raw_timeout) if raw_timeout else _TIMEOUT
-        self._client = httpx.Client(timeout=timeout)
+        self._client = httpx.Client(timeout=_get_timeout())
         self._use_native_gemini: bool = False
         self._is_gemini: bool = base_url.startswith(_GEMINI_COMPAT_BASE)
+        self._unsupported_reasoning: set[tuple[str, str, str]] = set()
 
         # Parse primary model and extra fallbacks from model string
         models = [m.strip() for m in str(model).split(",") if m.strip()]
@@ -279,9 +295,17 @@ class LLMClient:
             "temperature": temperature,
             "max_tokens": max_tokens,
         }
-        has_reasoning_param = _apply_reasoning_config(
-            payload, target_is_gemini, reasoning_effort=reasoning_effort
+        reasoning_fields: dict = {}
+        param_key = _apply_reasoning_config(
+            reasoning_fields,
+            target_is_gemini,
+            target_url=target_url,
+            reasoning_effort=reasoning_effort,
         )
+        attached_key: str | None = None
+        if param_key and (target_url, target_model, param_key) not in self._unsupported_reasoning:
+            payload[param_key] = reasoning_fields[param_key]
+            attached_key = param_key
 
         resp = self._client.post(
             f"{target_url}/chat/completions",
@@ -289,20 +313,25 @@ class LLMClient:
             headers=headers,
         )
 
-        if resp.status_code == 400 and has_reasoning_param:
+        if resp.status_code == 400 and attached_key:
             log.warning(
-                "Model '%s' rejected reasoning parameter (HTTP 400). "
+                "Model '%s' rejected '%s' parameter (HTTP 400: %s). "
                 "Retrying once without reasoning config.",
                 target_model,
+                attached_key,
+                resp.text[:160],
             )
             retry_payload = {
                 k: v for k, v in payload.items() if k not in ("reasoning", "reasoning_effort")
             }
+            _throttle()
             resp = self._client.post(
                 f"{target_url}/chat/completions",
                 json=retry_payload,
                 headers=headers,
             )
+            if 200 <= resp.status_code < 300:
+                self._unsupported_reasoning.add((target_url, target_model, attached_key))
 
         if resp.status_code == 403 and target_is_gemini:
             raise _GeminiCompatForbidden(resp)
